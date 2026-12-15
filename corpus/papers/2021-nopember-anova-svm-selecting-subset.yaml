@@ -1,0 +1,26 @@
+# Auto-ingested by corpus-crawl. Review and tighten the tags +
+# notes before merging. Source: crossref doi:10.22266/ijies2021.0430.48
+id: 2021-nopember-anova-svm-selecting-subset
+title: ANOVA-SVM for Selecting Subset Features in Encrypted Internet Traffic Classification
+authors:
+    - Institut Teknologi Sepuluh Nopember
+    - Achmad Megantara
+    - Tohari Ahmad
+    - Institut Teknologi Sepuluh Nopember
+venue: International Journal of Intelligent Engineering and Systems
+year: 2021
+doi: 10.22266/ijies2021.0430.48
+url: https://doi.org/10.22266/ijies2021.0430.48
+censors:
+    - generic
+techniques:
+    - ml-classifier
+evaluation_methods:
+    - ml-evaluation
+core: false
+notes: Auto-ingested via corpus-crawl. Tags proposed by Claude Haiku 4.5; review and tighten before relying. Encrypted traffic classification is a core censor capability for detecting circumvention tools; relevant to understanding detection evasion requirements.
+visibility: public
+date_added: "2026-12-15"
+added_by: corpus-crawl-bot
+sources:
+    - doi:10.22266/ijies2021.0430.48

@@ -1,0 +1,15 @@
+# Auto-extracted by corpus-findings from full paper text.
+# Review summary + tags before relying.
+paper: 2021-nopember-anova-svm-selecting-subset
+kind: detection
+summary: 'The features that survive ANOVA-SVM selection across all three scenarios are uniformly timing- and rate-based: forward/backward inter-arrival times (min/max/mean fiat, biat), flow packets per second, flow bytes per second, and active/idle period statistics. Payload-dependent features are consistently dropped, confirming that statistical fingerprinting of encrypted VPN traffic is payload-independent.'
+techniques:
+    - ml-classifier
+    - traffic-shape
+censors:
+    - generic
+defense_implications:
+    - Circumvention transports must randomize inter-arrival time distributions and packet rates, not just encrypt content — the surviving features are all timing/rate statistics that survive TLS/VPN encryption.
+    - Idle and active period patterns (min_active, max_idle, etc.) are discriminative; constant-rate cover traffic or traffic morphing should target these burst/silence patterns specifically.
+section: §4.3.1, Table 6; §4.4.1, Table 10; §4.5.1, Table 14
+extracted_by: claude-sonnet-4-6

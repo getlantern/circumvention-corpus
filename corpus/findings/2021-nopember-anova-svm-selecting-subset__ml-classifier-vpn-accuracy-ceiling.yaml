@@ -1,0 +1,16 @@
+# Auto-extracted by corpus-findings from full paper text.
+# Review summary + tags before relying.
+paper: 2021-nopember-anova-svm-selecting-subset
+kind: evaluation
+summary: 'Competing methods on the same UNB-CIC VPN dataset achieve substantially higher accuracy than ANOVA-SVM: Wang et al.''s 1D-CNN reaches 92.3% on binary VPN/Non-VPN classification, FlowPic (CNN) achieves 85–98.4% depending on traffic class, and Nazari et al.''s DPI-based DSCA reaches above 90% on VPN and 87% on Tor datasets. This establishes a consistent ML accuracy ceiling of 90–98% for encrypted VPN traffic classification using flow-level features.'
+techniques:
+    - ml-classifier
+    - traffic-shape
+    - dpi
+censors:
+    - generic
+defense_implications:
+    - ML-based classifiers routinely achieve 90–98% accuracy against standard VPN and Tor traffic using public datasets — circumvention transports cannot assume statistical similarity to legitimate traffic will be undetected.
+    - The gap between DPI-based (DSCA, 90%) and pure-flow-statistics methods (88%) is narrow, suggesting censors do not need payload access to achieve near-DPI accuracy against VPN protocols.
+section: §4.3.2, §2 Related Work
+extracted_by: claude-sonnet-4-6
