@@ -1,0 +1,14 @@
+# Auto-extracted by corpus-findings from full paper text.
+# Review summary + tags before relying.
+paper: 2021-nopember-anova-svm-selecting-subset
+kind: evaluation
+summary: The ANOVA-SVM pre-processing approach reduces classification computation time by 1–2 seconds per process (e.g., Random Forest drops from 7.365s to 5.254s for the 15-sample dataset), while operating on hardware as modest as an i5-3210M with 8GB RAM. Locating feature selection in the pre-processing stage rather than the classification stage makes the method hardware-independent and deployable across different infrastructure specifications.
+techniques:
+    - ml-classifier
+censors:
+    - generic
+defense_implications:
+    - Low computational cost of flow-level ML classifiers (sub-second for small feature sets) means real-time deployment in ISP infrastructure is feasible — circumvention tools cannot assume classifier latency provides a timing window to exploit.
+    - Hardware-independence of pre-processing-based classifiers lowers the barrier for censor deployment across heterogeneous ISP infrastructure.
+section: §4.3.3, Table 8; §4.4.3, Table 12; §5 Conclusion
+extracted_by: claude-sonnet-4-6

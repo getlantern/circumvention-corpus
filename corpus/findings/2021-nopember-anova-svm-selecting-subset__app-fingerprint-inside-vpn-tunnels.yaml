@@ -1,0 +1,15 @@
+# Auto-extracted by corpus-findings from full paper text.
+# Review summary + tags before relying.
+paper: 2021-nopember-anova-svm-selecting-subset
+kind: detection
+summary: For 14-class multi-application classification distinguishing per-application VPN from non-VPN traffic, ANOVA-SVM achieves 79% accuracy, compared to 96.6% for PCA-SVM (Saber et al.). For 7-class application identification, ANOVA-SVM reaches 86%. This demonstrates that fine-grained application fingerprinting of encrypted traffic — identifying not just VPN use but which application — is feasible with standard ML classifiers.
+techniques:
+    - ml-classifier
+    - traffic-shape
+censors:
+    - generic
+defense_implications:
+    - Application-level fingerprinting inside VPN tunnels is achievable at 79–96% accuracy with flow statistics alone — traffic shaping must target application-level behavioral signatures, not just VPN protocol-level features.
+    - Circumvention tools carrying multiple application types (browsing, VOIP, P2P) over a shared tunnel still leak application-layer fingerprints through aggregate flow behavior.
+section: §4.4.2, Table 11; §4.5.2, Table 15
+extracted_by: claude-sonnet-4-6

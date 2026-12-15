@@ -1,0 +1,15 @@
+# Auto-extracted by corpus-findings from full paper text.
+# Review summary + tags before relying.
+paper: 2021-nopember-anova-svm-selecting-subset
+kind: detection
+summary: ANOVA-SVM feature selection reduces the working feature set to 8–21 flow-level features while improving VPN/Non-VPN binary classification accuracy from 51–58% (full-feature baseline) to 84–88%, with the best result of 88% achieved on the 15-dataset using Random Forest. The method operates entirely on flow statistics, requiring no payload inspection.
+techniques:
+    - ml-classifier
+    - traffic-shape
+censors:
+    - generic
+defense_implications:
+    - Flow-level timing and rate statistics (inter-arrival times, packets/bytes per second, active/idle periods) are sufficient for VPN detection without DPI — circumvention tools must actively shape these statistics, not just encrypt payloads.
+    - With only 8 features needed for 88% accuracy, defenders cannot rely on 'lost in the noise' arguments — a small, well-chosen statistical footprint is enough to fingerprint VPN traffic.
+section: §4.3.2, Table 7
+extracted_by: claude-sonnet-4-6
