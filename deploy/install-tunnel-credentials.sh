@@ -9,19 +9,26 @@ if ! [[ $tunnel_id =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit
 fi
 
 src="$tunnel_id.json"
-jq -es --arg id "$tunnel_id" '
-    length == 1 and (.[0] |
-        .TunnelID == $id and
-        (.AccountTag | type == "string" and test("^[0-9a-fA-F]{32}$")) and
-        (.TunnelSecret | type == "string" and length >= 44 and
-            test("^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?$")))
-' "$src" >/dev/null
-
-staging=$(ssh afisk@mini 'install -d -m 700 ~/.cloudflared && mktemp ~/.cloudflared/.corpus-crawl.XXXXXXXX')
+umask 077
+snapshot=$(mktemp ./.corpus-crawl.XXXXXXXX)
+staging=''
 cleanup() {
-    ssh afisk@mini "rm -f '$staging'"
+    rm -f "$snapshot"
+    if [[ -n $staging ]]; then ssh afisk@mini "rm -f '$staging'"; fi
 }
 trap cleanup EXIT
-scp "$src" "afisk@mini:$staging"
+
+# Write the validated object as UTF-8 JSON. Transfer exactly these bytes.
+jq -ces --arg id "$tunnel_id" '
+    select(length == 1) | .[0] | select(
+        .TunnelID == $id and
+        (.AccountTag | type == "string" and test("\\A[0-9a-fA-F]{32}\\z")) and
+        (.TunnelSecret | type == "string" and
+            test("\\A([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?\\z") and
+            (length / 4 * 3 - (match("=*$").length)) >= 32))
+' "$src" > "$snapshot"
+
+staging=$(ssh afisk@mini 'install -d -m 700 ~/.cloudflared && mktemp ~/.cloudflared/.corpus-crawl.XXXXXXXX')
+scp "$snapshot" "afisk@mini:$staging"
 ssh afisk@mini "chmod 600 '$staging' && mv -f '$staging' ~/.cloudflared/$tunnel_id.json"
-trap - EXIT
+staging=''
