@@ -70,46 +70,55 @@ After the first run produces a PR, review and merge it. Future runs will fire au
 
 ## Optional: Cloudflare Tunnel (on-demand triggers)
 
-If you want to be able to trigger crawls from anywhere — phone, laptop, a deployed dashboard — add the tunnel:
+The mini needs only the credentials JSON for the locally managed `corpus-crawl` tunnel. This credential can connect a replica of that tunnel. Keep Cloudflare account credentials, including `cert.pem`, off the mini.
+
+### Provision on a trusted administrator workstation
+
+**New tunnel.** Give the provisioning token only **Cloudflare One Connector: cloudflared Write** on the owning account, with a short expiration. On the workstation, supply it to the Cloudflare CLI as `CLOUDFLARE_API_TOKEN` and select the account with `CLOUDFLARE_ACCOUNT_ID`. Follow the `cf tunnels create` and credentials-file steps in the [locally managed tunnel guide](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/create-local-tunnel/), using the name `corpus-crawl` and `--config-source local`. Create `<UUID>.json` with `umask 077` in a private directory outside the checkout. The zone administrator then creates one proxied CNAME in the dashboard, `crawl.lantern.io` pointing to `<UUID>.cfargotunnel.com`. Neither the provisioning token nor the mini needs DNS write access.
+
+**Existing tunnel.** Keep the UUID, ingress rules and DNS record. Use the existing tunnel credentials JSON if it is current. After a secret rotation, use the same credentials-file format with the current tunnel secret. If the mini previously ran `cloudflared tunnel login`, identify and revoke the matching Cloudflare Tunnel API Token in the issuing user's profile, then remove its `cert.pem` from the mini. Revocation invalidates copies of that management credential. [Cloudflare tunnel permissions](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/tunnel-permissions/)
+
+From the workstation, transfer only the tunnel JSON over SSH. In the directory containing the private file, set `TUNNEL_ID` to the tunnel UUID and run:
+
+```bash
+ssh afisk@mini 'install -d -m 700 ~/.cloudflared'
+scp "${TUNNEL_ID:?set the tunnel UUID}.json" afisk@mini:.cloudflared/
+ssh afisk@mini "chmod 600 ~/.cloudflared/$TUNNEL_ID.json"
+```
+
+### Run the connector on the mini
 
 ```bash
 ssh afisk@mini
 
-# 1. Install cloudflared (already done)
-# 2. Authenticate cloudflared (opens a browser to authorize the tunnel)
-cloudflared tunnel login
+cd ~/code/circumvention-corpus
+TUNNEL_ID='<your-tunnel-uuid>'
+umask 077
+sed "s/REPLACE_WITH_TUNNEL_UUID/$TUNNEL_ID/g" deploy/cloudflared-config.yml > ~/.cloudflared/config.yml
+cloudflared tunnel --config ~/.cloudflared/config.yml ingress validate
 
-# 3. Create the tunnel
-cloudflared tunnel create corpus-crawl
-# Note the tunnel UUID and credentials-file path it prints.
-
-# 4. Edit deploy/cloudflared-config.yml with your tunnel UUID, then install
-mkdir -p ~/.cloudflared
-sed -e "s/REPLACE_WITH_TUNNEL_UUID/<your-tunnel-uuid>/g" \
-    deploy/cloudflared-config.yml > ~/.cloudflared/config.yml
-
-# 5. Route DNS so crawl.lantern.io points at the tunnel
-cloudflared tunnel route dns corpus-crawl crawl.lantern.io
-
-# 6. Generate a shared bearer token and store it
-TOKEN=$(openssl rand -hex 24)
-echo "$TOKEN" > ~/.cloudflared/corpus-crawl-token   # save somewhere safe
+# Generate the crawler's application bearer token on first install.
+# For an existing installation, keep the value shared with the Pages Function.
+if [ ! -s ~/.cloudflared/corpus-crawl-token ]; then
+    openssl rand -hex 24 > ~/.cloudflared/corpus-crawl-token
+fi
+TOKEN=$(cat ~/.cloudflared/corpus-crawl-token)
 launchctl setenv CORPUS_CRAWL_TOKEN "$TOKEN"
 
-# 7. Install the serve-mode launchd agent
+# Install the serve-mode launchd agent on first deployment.
 cp deploy/io.lantern.corpus-crawl-serve.plist ~/Library/LaunchAgents/
 launchctl load ~/Library/LaunchAgents/io.lantern.corpus-crawl-serve.plist
 
-# 8. Start cloudflared as a background service
-brew services start cloudflared
+# Start the connector or reload it after replacing its credentials.
+brew services restart cloudflared
 
-# 9. Test the tunnel
+# Test the tunnel
 curl https://crawl.lantern.io/healthz                      # should return "ok"
 curl -X POST \
      -H "Authorization: Bearer $TOKEN" \
      "https://crawl.lantern.io/crawl?max=3&dry_run=1"
 
-# 10. Test the /ask endpoint (powers corpus.lantern.io/ask)
+# Test the /ask endpoint (powers corpus.lantern.io/ask)
 curl -X POST \
      -H "Authorization: Bearer $TOKEN" \
      -H "Content-Type: application/json" \
@@ -120,6 +129,8 @@ curl -X POST \
 ```
 
 ## Wiring up corpus.lantern.io/ask
+
+The GitHub Pages deployment has a separate credential. Use an account-owned Cloudflare API token with **Cloudflare Pages: Edit** on the account that owns `circumvention-corpus`. Store it in the repository's Actions secret `CLOUDFLARE_API_TOKEN`; set `CLOUDFLARE_ACCOUNT_ID` to that account. The project name in the workflow selects the deployment target; the token can deploy to other Pages projects in that account. When replacing a broader token, verify a deployment with the replacement before revoking the old token.
 
 The web ask form lives at `corpus.lantern.io/ask/` and POSTs to
 `/api/ask` (a Cloudflare Pages Function in `functions/api/ask.ts`).
@@ -183,5 +194,6 @@ launchctl unload ~/Library/LaunchAgents/io.lantern.corpus-crawl.plist
 launchctl unload ~/Library/LaunchAgents/io.lantern.corpus-crawl-serve.plist
 rm ~/Library/LaunchAgents/io.lantern.corpus-crawl*.plist
 brew services stop cloudflared
-cloudflared tunnel delete corpus-crawl   # if you set up the tunnel
 ```
+
+For permanent decommissioning, remove the `crawl.lantern.io` CNAME in the dashboard and delete the matching tunnel from the administrator workstation. Then remove its credentials JSON from the mini.

@@ -9,7 +9,7 @@ name: deploy
 # interpolated into shell commands.
 #
 # Required GitHub repository secrets:
-#   - CLOUDFLARE_API_TOKEN  — scoped to "Account.Cloudflare Pages: Edit"
+#   - CLOUDFLARE_API_TOKEN  — account-owned token with only "Cloudflare Pages: Edit"
 #                             on account 1c693b3f1031ed33f68653b1e67dfbef
 #   - CLOUDFLARE_ACCOUNT_ID — 1c693b3f1031ed33f68653b1e67dfbef
 
