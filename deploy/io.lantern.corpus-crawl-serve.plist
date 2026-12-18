@@ -6,11 +6,8 @@
   Cloudflare Tunnel has something to forward to.
 
   Install:
-    cp deploy/io.lantern.corpus-crawl-serve.plist ~/Library/LaunchAgents/
-    # Set the auth token (any random string; share with anyone allowed
-    # to trigger the crawler):
-    launchctl setenv CORPUS_CRAWL_TOKEN "$(openssl rand -hex 24)"
-    launchctl load ~/Library/LaunchAgents/io.lantern.corpus-crawl-serve.plist
+    bash deploy/install-launchd.sh serve
+  See deploy/README.md for the application bearer and binary prerequisites.
 -->
 <dict>
   <key>Label</key>
@@ -26,10 +23,8 @@
 
     The binary must be ad-hoc codesigned for macOS 26.2+ launchd to
     spawn it (CODESIGNING namespace, "Launch Constraint Violation").
-    run-crawl.sh handles that after every `go install`; for binaries
-    built outside the cron path, run
-      codesign --sign - --force $GOBIN/corpus-crawl
-    manually before loading this plist.
+    run-crawl.sh signs each installed binary. See deploy/README.md for
+    the signing command when installing the origin service manually.
   -->
   <key>ProgramArguments</key>
   <array>
@@ -52,7 +47,7 @@
     <string>/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin</string>
     <key>HOME</key>
     <string>/Users/afisk</string>
-    <!-- CORPUS_CRAWL_TOKEN is set via `launchctl setenv` (see above). -->
+    <!-- The installer adds CORPUS_CRAWL_TOKEN to the installed plist. -->
   </dict>
 
   <key>WorkingDirectory</key>
