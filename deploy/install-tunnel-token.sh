@@ -23,12 +23,20 @@ if ! [[ $token =~ ^[A-Za-z0-9+/_-]+=*$ ]]; then
 fi
 # A connector token is base64 JSON {"a": account tag, "t": tunnel UUID,
 # "s": tunnel secret}. Reject anything else, including an API token.
-if ! printf '%s' "$token" | base64 -d 2>/dev/null | jq -e --arg id "$tunnel_id" '
-    has("a") and has("s") and has("t") and .t == $id and
-    (.a | type == "string" and test("\\A[0-9a-fA-F]{32}\\z")) and
-    (.s | type == "string" and length >= 32)
+decoded=$(printf '%s' "$token" | base64 -d 2>/dev/null) || decoded=''
+if ! printf '%s' "$decoded" | jq -e -s --arg id "$tunnel_id" '
+    length == 1 and (.[0] | type == "object") and (.[0] |
+        has("a") and has("s") and has("t") and .t == $id and
+        (.a | type == "string" and test("\\A[0-9a-fA-F]{32}\\z")) and
+        (.s | type == "string" and test("\\A([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)?\\z")))
 ' >/dev/null 2>&1; then
     echo "Not a connector token for tunnel $tunnel_id" >&2
+    exit 1
+fi
+# cloudflared base64-decodes the secret; require at least 32 bytes.
+secret_bytes=$(printf '%s' "$decoded" | jq -r .s | base64 -d 2>/dev/null | wc -c | tr -d ' ')
+if (( secret_bytes < 32 )); then
+    echo "Tunnel secret is too short" >&2
     exit 1
 fi
 

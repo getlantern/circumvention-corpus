@@ -3237,7 +3237,7 @@ const (
 // fenced as data in the prompt.
 func validateAskRequest(req *askRequest) (string, error) {
 	q := strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' {
+		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
 		}
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {

@@ -54,8 +54,13 @@ class TokenInstallTest(unittest.TestCase):
         for bad in ("", "not base64!", "x" * 40,
                     connector_token(t="87654321-1234-1234-1234-123456789abc"),
                     connector_token(a="nothex"),
-                    connector_token(s="short")):
+                    connector_token(s="short"),
+                    connector_token(s="!" * 44),
+                    connector_token(s=base64.b64encode(b"s" * 31).decode()),
+                    base64.b64encode(b'{"a":"' + b"a" * 32 + b'"}{}').decode(),
+                    base64.b64encode(json.dumps([1]).encode()).decode()):
             with self.subTest(bad=bad):
+                self.dest.write_text("existing")
                 self.assertNotEqual(self.install(bad), 0)
                 self.assertEqual(self.dest.read_text(), "existing")
 

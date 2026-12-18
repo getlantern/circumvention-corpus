@@ -38,7 +38,6 @@ interface Env {
 const DEFAULT_TUNNEL = "https://crawl.lantern.io";
 const RATE_WINDOW_SEC = 60 * 60; // 1 hour
 const RATE_LIMIT_PER_WINDOW = 6;
-const MAX_QUESTION_CHARS = 500;
 const MAX_BODY_BYTES = 16 * 1024;
 
 function corsHeaders(): Record<string, string> {
@@ -89,14 +88,16 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   // Forward to the tunnel. The mini's corpus-crawl will do the heavy
   // lifting (synthesize → claude -p) and return JSON. We pass through
   // the upstream status so the UI can render fallback copy on 502/500.
+  // Bound the body by bytes before parsing; the origin applies the same
+  // 16 KiB limit and does all question normalization and length checks.
   let body: { question: string; censors?: unknown; techniques?: unknown; defenses?: unknown; limit?: unknown };
   try {
-    const raw = await ctx.request.text();
-    if (raw.length > MAX_BODY_BYTES) throw new Error("too large");
-    const parsed = JSON.parse(raw);
-    if (typeof parsed?.question !== "string" || parsed.question.length > MAX_QUESTION_CHARS) {
-      throw new Error("bad question");
-    }
+    const declared = Number(ctx.request.headers.get("Content-Length") || "0");
+    if (declared > MAX_BODY_BYTES) throw new Error("too large");
+    const bytes = new Uint8Array(await ctx.request.arrayBuffer());
+    if (bytes.byteLength > MAX_BODY_BYTES) throw new Error("too large");
+    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+    if (typeof parsed?.question !== "string") throw new Error("bad question");
     body = {
       question: parsed.question,
       censors: parsed.censors,
@@ -105,7 +106,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
       limit: parsed.limit,
     };
   } catch (e) {
-    return new Response(JSON.stringify({ error: `bad request (question must be a string of at most ${MAX_QUESTION_CHARS} characters)` }), {
+    return new Response(JSON.stringify({ error: "bad request" }), {
       status: 400,
       headers: { "Content-Type": "application/json", ...corsHeaders() },
     });
