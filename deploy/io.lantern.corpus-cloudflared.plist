@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
+<!--
+  Connector for the remotely managed corpus-crawl tunnel. Ingress
+  (crawl.lantern.io -> http://127.0.0.1:8788) lives in the Cloudflare
+  dashboard. The only credential on this host is the connector token,
+  read from a file so it does not appear in `ps`. There is no cert.pem
+  and no config.yml. See deploy/README.md.
+-->
 <dict>
   <key>Label</key>
   <string>io.lantern.corpus-cloudflared</string>
@@ -8,9 +15,10 @@
   <array>
     <string>/opt/homebrew/bin/cloudflared</string>
     <string>tunnel</string>
-    <string>--config</string>
-    <string>/Users/afisk/.cloudflared/config.yml</string>
+    <string>--no-autoupdate</string>
     <string>run</string>
+    <string>--token-file</string>
+    <string>/Users/afisk/.cloudflared/corpus-crawl.token</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
