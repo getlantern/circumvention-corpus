@@ -17,6 +17,8 @@
 // The bearer token to the tunnel lives in CF Pages env as
 // CORPUS_CRAWL_TOKEN — never exposed to the browser. The browser hits
 // this function anonymously; rate limiting per IP keeps quota bounded.
+// The function is off (503) unless ASK_PUBLIC_ENABLED is "1" and the
+// ASK_RATELIMIT KV binding exists.
 //
 // Rate limit: each IP gets one request per ~12 seconds, refilling up to
 // a 6-request burst, via Cloudflare's KV-style headers. We use the
@@ -25,6 +27,9 @@
 // mode — only when the env binding is missing).
 
 interface Env {
+  // The public form stays off unless this is "1". This function holds the
+  // bearer token, so while it is on, anyone can reach /ask through it.
+  ASK_PUBLIC_ENABLED?: string;
   CORPUS_CRAWL_TOKEN?: string;
   CRAWL_TUNNEL_URL?: string; // override for staging; defaults to crawl.lantern.io
   ASK_RATELIMIT?: KVNamespace;
@@ -33,6 +38,8 @@ interface Env {
 const DEFAULT_TUNNEL = "https://crawl.lantern.io";
 const RATE_WINDOW_SEC = 60 * 60; // 1 hour
 const RATE_LIMIT_PER_WINDOW = 6;
+const MAX_QUESTION_CHARS = 500;
+const MAX_BODY_BYTES = 16 * 1024;
 
 function corsHeaders(): Record<string, string> {
   return {
@@ -49,44 +56,56 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   const env = ctx.env;
   const ip = ctx.request.headers.get("cf-connecting-ip") || "anon";
 
-  if (!env.CORPUS_CRAWL_TOKEN) {
+  // Fail closed: no public proxying without the opt-in flag, the token,
+  // and a rate-limit binding.
+  if (env.ASK_PUBLIC_ENABLED !== "1" || !env.CORPUS_CRAWL_TOKEN || !env.ASK_RATELIMIT) {
     return new Response(
-      JSON.stringify({ error: "ask endpoint not configured (missing CORPUS_CRAWL_TOKEN)" }),
+      JSON.stringify({ error: "ask is temporarily unavailable" }),
       { status: 503, headers: { "Content-Type": "application/json", ...corsHeaders() } },
     );
   }
 
-  // Rate-limit if a KV binding is wired up.
-  if (env.ASK_RATELIMIT) {
-    const key = `ask:${ip}`;
-    const cur = parseInt((await env.ASK_RATELIMIT.get(key)) || "0", 10);
-    if (cur >= RATE_LIMIT_PER_WINDOW) {
-      return new Response(
-        JSON.stringify({
-          error: `rate limit reached (${RATE_LIMIT_PER_WINDOW}/hr per IP); try again later`,
-        }),
-        {
-          status: 429,
-          headers: {
-            "Content-Type": "application/json",
-            "Retry-After": String(RATE_WINDOW_SEC),
-            ...corsHeaders(),
-          },
+  // Per-IP rate limit.
+  const key = `ask:${ip}`;
+  const cur = parseInt((await env.ASK_RATELIMIT.get(key)) || "0", 10);
+  if (cur >= RATE_LIMIT_PER_WINDOW) {
+    return new Response(
+      JSON.stringify({
+        error: `rate limit reached (${RATE_LIMIT_PER_WINDOW}/hr per IP); try again later`,
+      }),
+      {
+        status: 429,
+        headers: {
+          "Content-Type": "application/json",
+          "Retry-After": String(RATE_WINDOW_SEC),
+          ...corsHeaders(),
         },
-      );
-    }
-    // Best-effort increment; if the put fails the window is just lossy.
-    await env.ASK_RATELIMIT.put(key, String(cur + 1), { expirationTtl: RATE_WINDOW_SEC });
+      },
+    );
   }
+  // Best-effort increment; if the put fails the window is just lossy.
+  await env.ASK_RATELIMIT.put(key, String(cur + 1), { expirationTtl: RATE_WINDOW_SEC });
 
   // Forward to the tunnel. The mini's corpus-crawl will do the heavy
   // lifting (synthesize → claude -p) and return JSON. We pass through
   // the upstream status so the UI can render fallback copy on 502/500.
-  let body: unknown;
+  let body: { question: string; censors?: unknown; techniques?: unknown; defenses?: unknown; limit?: unknown };
   try {
-    body = await ctx.request.json();
+    const raw = await ctx.request.text();
+    if (raw.length > MAX_BODY_BYTES) throw new Error("too large");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.question !== "string" || parsed.question.length > MAX_QUESTION_CHARS) {
+      throw new Error("bad question");
+    }
+    body = {
+      question: parsed.question,
+      censors: parsed.censors,
+      techniques: parsed.techniques,
+      defenses: parsed.defenses,
+      limit: parsed.limit,
+    };
   } catch (e) {
-    return new Response(JSON.stringify({ error: "bad json" }), {
+    return new Response(JSON.stringify({ error: `bad request (question must be a string of at most ${MAX_QUESTION_CHARS} characters)` }), {
       status: 400,
       headers: { "Content-Type": "application/json", ...corsHeaders() },
     });
@@ -108,10 +127,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
     });
   } catch (e) {
     return new Response(
-      JSON.stringify({
-        error: "ask backend unreachable",
-        detail: (e as Error).message,
-      }),
+      JSON.stringify({ error: "ask backend unreachable" }),
       {
         status: 502,
         headers: { "Content-Type": "application/json", ...corsHeaders() },
