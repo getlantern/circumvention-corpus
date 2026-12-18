@@ -41,6 +41,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/getlantern/circumvention-corpus/internal/claudecli"
 	"gopkg.in/yaml.v3"
 )
 
@@ -573,13 +574,20 @@ func callClaude(ctx context.Context, corpusRoot string, paper Paper, fullText, t
 	prompt := buildPrompt(paper, fullText, taxonomy)
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	args := []string{
-		"-p", prompt,
-		"--model", classModel,
-		"--output-format", "json",
+	bin := claudecli.Locate(exec.LookPath)
+	if bin == "" {
+		return nil, fmt.Errorf("claude binary not found")
 	}
-	args = append(args, claudeMCPArgs(corpusRoot)...)
-	cmd := exec.CommandContext(cctx, "claude", args...)
+	cmd, cleanup, err := claudecli.Command(cctx, bin, claudecli.Options{
+		Model:        classModel,
+		OutputFormat: "json",
+		MaxTurns:     5,
+		CorpusMCP:    true,
+	}, prompt)
+	defer cleanup()
+	if err != nil {
+		return nil, err
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -756,37 +764,6 @@ func slugFromSummary(s string) string {
 		return "finding"
 	}
 	return strings.Join(keep, "-")
-}
-
-// claudeMCPArgs returns per-invocation flags for `claude -p` that let
-// the LLM call MCP tools (wick_fetch, search_papers, etc.) mid-turn.
-// We do NOT pass --mcp-config — claude -p inherits the user's persisted
-// MCP servers from ~/.claude.json (registered via `claude mcp add`).
-// That works regardless of corpus root and avoids manifest-format drift.
-//
-// Required server registrations on the runtime host (the mini):
-//
-//	claude mcp add wick wick mcp                                    # stdio
-//	claude mcp add --transport http circumvention-corpus \
-//	    https://corpus.lantern.io/mcp                              # HTTP
-//
-// `claudeMCPArgs(corpusRoot)` keeps the corpusRoot parameter for symmetry
-// with the corpus-crawl version and future use; the value is currently
-// unused.
-func claudeMCPArgs(_ string) []string {
-	allowed := strings.Join([]string{
-		"mcp__wick__wick_fetch",
-		"mcp__wick__wick_search",
-		"mcp__circumvention-corpus__search_papers",
-		"mcp__circumvention-corpus__get_paper",
-		"mcp__circumvention-corpus__list_taxonomy",
-		"mcp__circumvention-corpus__find_related",
-	}, ",")
-	return []string{
-		"--max-turns", "5",
-		"--permission-mode", "bypassPermissions",
-		"--allowed-tools", allowed,
-	}
 }
 
 // ── helpers ──
