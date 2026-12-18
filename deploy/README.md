@@ -9,7 +9,7 @@ The crawler runs on the mini (not GitHub Actions) so:
 - the source IP is residential (arXiv / USENIX / NDSS routinely throttle datacenter IPs)
 - `wick` is available for browser-grade HTML scraping of conference pages
 - `claude -p` reuses your local Claude subscription instead of needing an API-key secret in CI
-- local Claude has access to your MCP servers (including corpus-mcp itself), so future versions can do real corpus dedup via MCP rather than fragile title comparison
+- the classifiers' `claude -p` calls get the hosted corpus MCP (`corpus.lantern.io/mcp`, read-only lookups) and nothing else; MCP servers registered with `claude mcp add` are ignored (see "What `/ask` and `/crawl` are allowed to do" below)
 
 ## One-time setup on the mini
 
@@ -74,15 +74,26 @@ After the first run produces a PR, review and merge it. Future runs will fire au
 
 **Never run `cloudflared tunnel login` on the mini, and never put a `cert.pem` there.** The origin certificate that `tunnel login` writes contains an account-level API token. On a shared or exposed host it is a DNS-takeover credential. Locally managed tunnels (`config.yml` + credentials JSON) are not used either: everything except the token lives in the dashboard.
 
-### Provision (dashboard, from an administrator's browser)
+### 1. Retire the locally managed setup (migration only)
+
+1. In the Cloudflare dashboard, revoke the API token that `cloudflared tunnel login` created (My Profile → API Tokens; it is named after the tunnel login). Deleting `cert.pem` alone does not invalidate copies of it.
+2. On the mini, stop the old connector and remove its files:
+   ```bash
+   brew services stop cloudflared 2>/dev/null || true
+   launchctl bootout "gui/$(id -u)/io.lantern.corpus-cloudflared" 2>/dev/null || true
+   rm -f ~/.cloudflared/cert.pem ~/.cloudflared/config.yml ~/.cloudflared/*.json
+   ```
+3. Delete the old locally managed tunnel in the dashboard. That also disconnects any replica still running with its credentials.
+
+### 2. Provision (dashboard, from an administrator's browser)
 
 1. Zero Trust → Networks → Tunnels → **Create a tunnel** → Cloudflared, name `corpus-crawl`.
-2. **Public hostname:** `crawl.lantern.io` → `HTTP` → `127.0.0.1:8788`. The dashboard creates the proxied DNS record. No other public hostnames, and no catch-all.
+2. **Public hostname:** `crawl.lantern.io` → `HTTP` → `127.0.0.1:8788`. No other public hostnames, and no catch-all. If DNS still has a `crawl.lantern.io` CNAME pointing at the old tunnel's `<old-uuid>.cfargotunnel.com`, the dashboard refuses to add the hostname: edit that record to `<new-uuid>.cfargotunnel.com` (proxied), or delete it and add the hostname again.
 3. Copy the connector token from the install command the dashboard shows (the long base64 string after `--token`). Don't paste it into chat, tickets or a shell command line.
 
-To rotate the token, use **Refresh token** on the tunnel's page and reinstall it as below. Old connectors drop off.
+**Rotation.** **Refresh token** stops new connections that use the old token, but connectors that are already up stay connected. If a token may have leaked, delete the tunnel and create a new one (steps 1.3 and 2), which drops every connector. Either way, reinstall the token as below and restart the connector.
 
-### Install the token on the mini
+### 3. Install the token on the mini
 
 From the administrator workstation, with the token on the clipboard:
 
@@ -91,34 +102,44 @@ pbpaste | bash deploy/install-tunnel-token.sh <TUNNEL_UUID>
 pbcopy < /dev/null
 ```
 
-The script reads the token from stdin. It checks that the token is a connector token for that tunnel UUID, not an API token. It refuses to continue while `~/.cloudflared/cert.pem` exists on the mini. Then it writes `~/.cloudflared/corpus-crawl.token` (mode 600) over SSH, without agent forwarding.
+The script reads the token from stdin. It checks that the token is a connector token for that tunnel UUID, with a 32-byte secret, and not an API token. It refuses to continue while `~/.cloudflared/cert.pem` exists on the mini. Then it writes `~/.cloudflared/corpus-crawl.token` (mode 600) over SSH, without agent forwarding. cloudflared reads the file only at startup, so restart the connector afterwards (step 4).
 
-### Run the connector on the mini
+### 4. Install the fixed binaries and run the connector on the mini
+
+Both `corpus-crawl` and `corpus-findings` shell out to `claude -p`. Restarting the serve agent does not rebuild either one, so build both from the fixed revision and check that the installed binaries match it before any traffic is allowed in.
 
 ```bash
 cd ~/code/circumvention-corpus
-
-# Clean out anything from the locally managed setup.
-brew services stop cloudflared 2>/dev/null || true
-rm -f ~/.cloudflared/cert.pem ~/.cloudflared/config.yml ~/.cloudflared/*.json
-
-# Origin service with its own application bearer.
+git fetch origin && git checkout --detach origin/main   # or the reviewed fix commit
 export GOBIN="$HOME/go/bin"
-go install ./cmd/corpus-crawl && codesign --sign - --force "$GOBIN/corpus-crawl"
+go install ./cmd/corpus-crawl ./cmd/corpus-findings
+codesign --sign - --force "$GOBIN/corpus-crawl" "$GOBIN/corpus-findings"
+for b in corpus-crawl corpus-findings; do
+    go version -m "$GOBIN/$b" | grep vcs.revision    # must equal: git rev-parse HEAD
+done
+git rev-parse HEAD
+rm -f ./corpus-findings   # a stale repo-root copy would be found before $GOBIN
+
+# New application bearer. The old one may have been exposed; replace it
+# here and in the Pages secret (see "Wiring up corpus.lantern.io/ask").
 mkdir -p ~/.config/lantern
-(umask 077; set -C; openssl rand -hex 24 > ~/.config/lantern/corpus-crawl-token)
+(umask 077; openssl rand -hex 24 > ~/.config/lantern/corpus-crawl-token)
 bash deploy/install-launchd.sh serve
+launchctl kickstart -k "gui/$(id -u)/io.lantern.corpus-crawl-serve"
 curl -fsS http://127.0.0.1:8788/healthz
 
 # Connector: `cloudflared tunnel run --token-file`, nothing else.
 mkdir -p ~/Library/Logs ~/Library/LaunchAgents
 cp deploy/io.lantern.corpus-cloudflared.plist ~/Library/LaunchAgents/
+launchctl bootout "gui/$(id -u)/io.lantern.corpus-cloudflared" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.lantern.corpus-cloudflared.plist
 
 # Test
 TOKEN=$(cat ~/.config/lantern/corpus-crawl-token)
 curl https://crawl.lantern.io/healthz                       # "ok"
 curl -s -o /dev/null -w '%{http_code}\n' -X POST https://crawl.lantern.io/ask   # 401
+curl -s -o /dev/null -w '%{http_code}\n' -X POST -H "Authorization: Bearer <old bearer>" \
+     https://crawl.lantern.io/ask                            # 401
 curl -X POST -H "Authorization: Bearer $TOKEN" \
      "https://crawl.lantern.io/crawl?max=3&dry_run=1"
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -126,7 +147,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
      https://crawl.lantern.io/ask
 ```
 
-`--token-file` is the same credential as `--token`, but it keeps the token out of `ps` output. If the incident has rotated the tunnel, delete the old tunnel in the dashboard once the new connector is healthy.
+`--token-file` is the same credential as `--token`, but it keeps the token out of `ps` output. In the dashboard, the tunnel should show exactly one connector, from the mini.
 
 ### What `/ask` and `/crawl` are allowed to do
 
@@ -134,7 +155,7 @@ Both endpoints require the bearer token, compared in constant time, on every pat
 
 - `--tools ""` and `--disallowedTools Bash,Read,Write,Edit,WebFetch,…`: no shell, file or web tools.
 - `--strict-mcp-config`: no MCP servers from `~/.claude.json`. `/ask` gets none at all. The crawl and findings classifiers get only the read-only corpus MCP tools (`search_papers`, `get_paper`, `list_taxonomy`, `find_related`).
-- `--permission-mode dontAsk` and `--setting-sources ""`: nothing outside the allow list is approved, and no user or project settings, hooks or plugins load.
+- `--permission-mode dontAsk` and `--setting-sources ""`: nothing outside the allow list is approved, and no user, project or local settings (or the hooks and plugins they enable) load. Managed settings (`/Library/Application Support/ClaudeCode/managed-settings.json`) still apply; the mini has none, and must not get any with hooks.
 - A minimal environment (`HOME`, `USER`, `PATH`, locale) and an empty temporary working directory. The bearer token, Vault and GitHub tokens are not visible to the model.
 
 The `/ask` question is capped at 500 characters, stripped of control characters, and fenced in the prompt as untrusted data. `internal/claudecli` holds these flags. Its tests and `cmd/corpus-crawl/serve_test.go` fail if a shell tool or `bypassPermissions` comes back.

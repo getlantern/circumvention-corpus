@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -181,8 +182,12 @@ func TestValidateAskRequest(t *testing.T) {
 		{"ok", askRequest{Question: "What does TSPU block?"}, true},
 		{"empty", askRequest{Question: "  \x00\u200b "}, false},
 		{"too long", askRequest{Question: long}, false},
+		{"max length multibyte", askRequest{Question: strings.Repeat("é", maxQuestionRunes)}, true},
 		{"bad filter", askRequest{Question: "q", Censors: []string{"cn; rm -rf"}}, false},
-		{"too many filters", askRequest{Question: "q", Techniques: make([]string, maxAskFilters+1)}, false},
+		{"filter at max", askRequest{Question: "q", Censors: []string{strings.Repeat("a", maxAskFilterLen)}}, true},
+		{"filter too long", askRequest{Question: "q", Censors: []string{strings.Repeat("a", maxAskFilterLen+1)}}, false},
+		{"filters at max", askRequest{Question: "q", Techniques: validFilters(maxAskFilters)}, true},
+		{"too many filters", askRequest{Question: "q", Techniques: validFilters(maxAskFilters + 1)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := tc.req
@@ -192,9 +197,9 @@ func TestValidateAskRequest(t *testing.T) {
 			}
 		})
 	}
-	req := askRequest{Question: "a\x1b[2Jb\nc", Limit: 1000}
+	req := askRequest{Question: "a\x1b[2Jb\nc\rd", Limit: 1000}
 	q, err := validateAskRequest(&req)
-	if err != nil || q != "a[2Jb c" || req.Limit != maxAskLimit {
+	if err != nil || q != "a[2Jb c d" || req.Limit != maxAskLimit {
 		t.Fatalf("q = %q, limit = %d, err = %v", q, req.Limit, err)
 	}
 }
@@ -210,5 +215,35 @@ func TestSynthesisPromptFencesQuestion(t *testing.T) {
 	}
 	if strings.Count(prompt, "</question>") != 1 || strings.Count(prompt, "<question>") != 1 {
 		t.Fatalf("question escaped its fence:\n%s", prompt)
+	}
+}
+
+func validFilters(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = "gfw"
+	}
+	return out
+}
+
+func TestRunClaudeAskPassesSystemPromptAndStdin(t *testing.T) {
+	calls := stubClaude(t, "ok")
+	if _, err := runClaudeAsk(context.Background(), t.TempDir(), "PROMPT-BODY"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := (*calls)[0]
+	args := cmd.Args
+	found := false
+	for i, a := range args {
+		if a == "--system-prompt" && i+1 < len(args) && args[i+1] == askSystemPrompt {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("system prompt missing: %q", args)
+	}
+	stdin, err := io.ReadAll(cmd.Stdin)
+	if err != nil || string(stdin) != "PROMPT-BODY" {
+		t.Fatalf("stdin = %q, %v", stdin, err)
 	}
 }
