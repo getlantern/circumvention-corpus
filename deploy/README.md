@@ -78,17 +78,15 @@ The mini needs only the credentials JSON for the locally managed `corpus-crawl` 
 
 **Existing tunnel.** Keep the UUID, ingress rules and DNS record. Use the existing tunnel credentials JSON if it is current. After a secret rotation, use the same credentials-file format with the current tunnel secret. If the mini previously ran `cloudflared tunnel login`, identify and revoke the matching Cloudflare Tunnel API Token in the issuing user's profile, then remove its `cert.pem` from the mini. Revocation invalidates copies of that management credential. [Cloudflare tunnel permissions](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/tunnel-permissions/)
 
-From the workstation, transfer only the tunnel JSON over SSH. In the directory containing the private file, set `TUNNEL_ID` to the tunnel UUID and run:
+Skip the transfer when the mini already has the current JSON. Otherwise, set `TUNNEL_ID` to the expected tunnel UUID and run the helper below from the private credentials directory on the workstation. It uses `jq` to validate the JSON and installs it over SSH after the transfer succeeds.
 
 ```bash
-ssh afisk@mini 'install -d -m 700 ~/.cloudflared'
-scp "${TUNNEL_ID:?set the tunnel UUID}.json" afisk@mini:.cloudflared/
-ssh afisk@mini "chmod 600 ~/.cloudflared/$TUNNEL_ID.json"
+bash /path/to/circumvention-corpus/deploy/install-tunnel-credentials.sh "$TUNNEL_ID"
 ```
 
 ### Run the connector on the mini
 
-For an existing deployment, preserve the active ingress config, the serve agent and its application bearer. Verify that the config references the tunnel UUID and its current JSON, validate it with `cloudflared tunnel --config ~/.cloudflared/config.yml ingress validate`, then restart the named-tunnel process with its existing supervisor. If moving to the LaunchAgent below, stop the old connector supervisor first and install only the connector LaunchAgent. Check the local and public health endpoints after restart.
+For an existing deployment, preserve the active ingress config, the serve agent and its application bearer. Verify that the config references the tunnel UUID and its current JSON, then run `cloudflared tunnel --config ~/.cloudflared/config.yml ingress validate`. Keep the existing supervisor only if it explicitly runs `cloudflared tunnel --config <active-config> run` (or its equivalent). The stock Homebrew service invokes bare `cloudflared`. If it manages this connector, stop it with `brew services stop cloudflared` and install only the connector LaunchAgent from the block below. If the active config lives elsewhere, set its path in the LaunchAgent before installing it. After restarting, check local and public `/healthz` and run the authenticated dry-run below with the existing application bearer.
 
 For a **first install**, run the following as the logged-in `afisk` user on the mini:
 
@@ -195,8 +193,8 @@ launchctl load   ~/Library/LaunchAgents/io.lantern.corpus-crawl.plist
 launchctl unload ~/Library/LaunchAgents/io.lantern.corpus-crawl.plist
 launchctl unload ~/Library/LaunchAgents/io.lantern.corpus-crawl-serve.plist
 rm ~/Library/LaunchAgents/io.lantern.corpus-crawl*.plist
-launchctl bootout "gui/$(id -u)/io.lantern.corpus-cloudflared"
-rm ~/Library/LaunchAgents/io.lantern.corpus-cloudflared.plist
 ```
+
+Stop the supervisor that runs this connector. For the dedicated LaunchAgent, run `launchctl bootout "gui/$(id -u)/io.lantern.corpus-cloudflared"`, then remove its plist from `~/Library/LaunchAgents/`. For a retained Homebrew service, run `brew services stop cloudflared`. If using another supervisor, stop and disable its named-tunnel job.
 
 For permanent decommissioning, remove the `crawl.lantern.io` CNAME in the dashboard and delete the matching tunnel from the administrator workstation. Then remove its credentials JSON from the mini.
