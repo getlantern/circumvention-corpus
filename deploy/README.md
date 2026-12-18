@@ -88,29 +88,31 @@ ssh afisk@mini "chmod 600 ~/.cloudflared/$TUNNEL_ID.json"
 
 ### Run the connector on the mini
 
-```bash
-ssh afisk@mini
+For an existing deployment, preserve the active ingress config, the serve agent and its application bearer. Verify that the config references the tunnel UUID and its current JSON, validate it with `cloudflared tunnel --config ~/.cloudflared/config.yml ingress validate`, then restart the named-tunnel process with its existing supervisor. If moving to the LaunchAgent below, stop the old connector supervisor first and install only the connector LaunchAgent. Check the local and public health endpoints after restart.
 
+For a **first install**, run the following as the logged-in `afisk` user on the mini:
+
+```bash
 cd ~/code/circumvention-corpus
 TUNNEL_ID='<your-tunnel-uuid>'
 umask 077
-sed "s/REPLACE_WITH_TUNNEL_UUID/$TUNNEL_ID/g" deploy/cloudflared-config.yml > ~/.cloudflared/config.yml
-cloudflared tunnel --config ~/.cloudflared/config.yml ingress validate
+sed "s/REPLACE_WITH_TUNNEL_UUID/$TUNNEL_ID/g" deploy/cloudflared-config.yml > ~/.cloudflared/config.yml.new &&
+    cloudflared tunnel --config ~/.cloudflared/config.yml.new ingress validate &&
+    mv ~/.cloudflared/config.yml.new ~/.cloudflared/config.yml
 
-# Generate the crawler's application bearer token on first install.
-# For an existing installation, keep the value shared with the Pages Function.
-if [ ! -s ~/.cloudflared/corpus-crawl-token ]; then
-    openssl rand -hex 24 > ~/.cloudflared/corpus-crawl-token
-fi
-TOKEN=$(cat ~/.cloudflared/corpus-crawl-token)
-launchctl setenv CORPUS_CRAWL_TOKEN "$TOKEN"
+# Install the origin service with a separate application bearer.
+export GOBIN="$HOME/go/bin"
+go install ./cmd/corpus-crawl && codesign --sign - --force "$GOBIN/corpus-crawl"
+mkdir -p ~/.config/lantern
+(set -C; openssl rand -hex 24 > ~/.config/lantern/corpus-crawl-token)
+bash deploy/install-launchd.sh serve
+TOKEN=$(cat ~/.config/lantern/corpus-crawl-token)
+curl -fsS http://127.0.0.1:8788/healthz
 
-# Install the serve-mode launchd agent on first deployment.
-cp deploy/io.lantern.corpus-crawl-serve.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/io.lantern.corpus-crawl-serve.plist
-
-# Start the connector or reload it after replacing its credentials.
-brew services restart cloudflared
+# Install the connector LaunchAgent on the Apple Silicon mini.
+mkdir -p ~/Library/Logs ~/Library/LaunchAgents
+cp deploy/io.lantern.corpus-cloudflared.plist ~/Library/LaunchAgents/
+launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.lantern.corpus-cloudflared.plist
 
 # Test the tunnel
 curl https://crawl.lantern.io/healthz                      # should return "ok"
@@ -185,7 +187,7 @@ launchctl load   ~/Library/LaunchAgents/io.lantern.corpus-crawl.plist
 
 - Cron mode: `/tmp/corpus-crawl.{out,err}.log`
 - Serve mode: `/tmp/corpus-crawl-serve.{out,err}.log`
-- cloudflared: `brew services info cloudflared` will tell you where its log file is
+- Connector LaunchAgent: `~/Library/Logs/corpus-cloudflared.log`
 
 ## Uninstall
 
@@ -193,7 +195,8 @@ launchctl load   ~/Library/LaunchAgents/io.lantern.corpus-crawl.plist
 launchctl unload ~/Library/LaunchAgents/io.lantern.corpus-crawl.plist
 launchctl unload ~/Library/LaunchAgents/io.lantern.corpus-crawl-serve.plist
 rm ~/Library/LaunchAgents/io.lantern.corpus-crawl*.plist
-brew services stop cloudflared
+launchctl bootout "gui/$(id -u)/io.lantern.corpus-cloudflared"
+rm ~/Library/LaunchAgents/io.lantern.corpus-cloudflared.plist
 ```
 
 For permanent decommissioning, remove the `crawl.lantern.io` CNAME in the dashboard and delete the matching tunnel from the administrator workstation. Then remove its credentials JSON from the mini.
