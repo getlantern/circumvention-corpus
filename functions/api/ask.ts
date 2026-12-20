@@ -82,12 +82,13 @@ async function readLimited(req: Request, limit: number): Promise<Uint8Array> {
 }
 
 // clientKey groups IPv6 clients by /64, since one host usually has a whole
-// /64 to rotate through. IPv4 addresses, mapped into IPv6 or not, are used as
+// /64 to rotate through. IPv4 addresses, plain or IPv4-mapped, are used as
 // they are.
 function clientKey(ip: string): string {
   if (!ip.includes(":")) return ip;
-  // IPv4-mapped or -embedded (::ffff:1.2.3.4): key on the IPv4 address.
-  if (ip.includes(".")) return ip.slice(ip.lastIndexOf(":") + 1);
+  // IPv4-mapped (::ffff:1.2.3.4): key on the IPv4 address.
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (mapped) return mapped[1];
   const [headPart, tailPart = ""] = ip.split("::");
   const head = headPart ? headPart.split(":") : [];
   const tail = tailPart ? tailPart.split(":") : [];
@@ -182,7 +183,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + env.CORPUS_CRAWL_TOKEN,
-        // The origin runs one request per client at a time.
+        // The origin limits how many requests each client runs at once.
         "X-Ask-Client": client,
         Accept: accept,
       },

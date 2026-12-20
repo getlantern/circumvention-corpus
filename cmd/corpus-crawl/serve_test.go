@@ -257,32 +257,33 @@ func TestAskRefusesWhenBusy(t *testing.T) {
 		askHandler(rec, req, "secret-token", t.TempDir())
 		return rec.Code
 	}
+	take := func(client string) func() {
+		t.Helper()
+		r, ok := acquireAsk(client)
+		if !ok {
+			t.Fatalf("slot refused to %q", client)
+		}
+		return r
+	}
 
-	release, ok := acquireAsk("a")
-	if !ok {
-		t.Fatal("first slot refused")
+	var held []func()
+	for i := 0; i < maxAsksPerClient; i++ {
+		held = append(held, take("a"))
 	}
 	if got := ask("a"); got != http.StatusServiceUnavailable {
-		t.Fatalf("second request from the same client: status = %d, want 503", got)
+		t.Fatalf("client a past its share: status = %d, want 503", got)
 	}
-	var others []func()
-	for i := 1; i < maxConcurrentAsks; i++ {
-		r, ok := acquireAsk(string(rune('b' + i)))
-		if !ok {
-			t.Fatalf("slot %d refused to a new client", i)
-		}
-		others = append(others, r)
+	for i := maxAsksPerClient; i < maxConcurrentAsks; i++ {
+		held = append(held, take(string(rune('b'+i))))
 	}
 	if got := ask("z"); got != http.StatusServiceUnavailable {
 		t.Fatalf("new client with every slot taken: status = %d, want 503", got)
 	}
-	release()
-	for _, r := range others {
+	for _, r := range held {
 		r()
 	}
-	if r, ok := acquireAsk("a"); !ok {
-		t.Fatal("client a still refused after its request ended")
-	} else {
-		r()
+	take("a")()
+	if len(askInFlight) != 0 || len(askSlots) != 0 {
+		t.Fatalf("slots not returned: inFlight=%v slots=%d", askInFlight, len(askSlots))
 	}
 }

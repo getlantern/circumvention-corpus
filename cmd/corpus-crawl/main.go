@@ -3061,24 +3061,28 @@ type askResponse struct {
 // maxConcurrentAsks bounds how many /ask requests run at once, each of which
 // can start a claude process, so a burst that gets past the per-IP limit in
 // front of this server can't pile up runs on the host. A client, named by the
-// X-Ask-Client header the authenticated Pages proxy sets, gets one at a time,
-// so one client can't hold every slot. Errors sent back carry no detail: it
+// X-Ask-Client header the authenticated Pages proxy sets, gets at most
+// maxAsksPerClient of them, so one client can't hold every slot while users
+// sharing an address (CGNAT) or reloading the page still get through. Errors sent back carry no detail: it
 // goes to the log, since the public proxy passes them through.
-const maxConcurrentAsks = 3
+const (
+	maxConcurrentAsks = 3
+	maxAsksPerClient  = 2
+)
 
 var (
 	askSlots    = make(chan struct{}, maxConcurrentAsks)
 	askMu       sync.Mutex
-	askInFlight = map[string]bool{}
+	askInFlight = map[string]int{}
 )
 
 // acquireAsk reserves a slot for client, or reports false when the client
-// already has a request running or every slot is taken.
+// already has its share running or every slot is taken.
 func acquireAsk(client string) (release func(), ok bool) {
 	askMu.Lock()
 	// An empty client (a caller that doesn't send the header) gets only the
-	// global cap, rather than all such callers sharing one turn.
-	if client != "" && askInFlight[client] {
+	// global cap, rather than all such callers sharing one client's share.
+	if client != "" && askInFlight[client] >= maxAsksPerClient {
 		askMu.Unlock()
 		return nil, false
 	}
@@ -3089,13 +3093,15 @@ func acquireAsk(client string) (release func(), ok bool) {
 		return nil, false
 	}
 	if client != "" {
-		askInFlight[client] = true
+		askInFlight[client]++
 	}
 	askMu.Unlock()
 	return func() {
 		askMu.Lock()
 		if client != "" {
-			delete(askInFlight, client)
+			if askInFlight[client]--; askInFlight[client] <= 0 {
+				delete(askInFlight, client)
+			}
 		}
 		askMu.Unlock()
 		<-askSlots
