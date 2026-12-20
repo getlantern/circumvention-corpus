@@ -39,11 +39,11 @@ for b in corpus-crawl corpus-findings; do
 done
 
 # Replace both or neither. Both new binaries are first copied next to the
-# installed ones, so a full disk fails here with nothing changed. Each swap is a
-# rename, and the old file is kept by a hard link, so rolling back renames the
-# original files back: an executable that already ran is never rewritten in
-# place, which would invalidate its signature. An interrupt mid-swap rolls back
-# too.
+# installed ones and both current ones hard-linked, so a failure in that
+# preparation changes nothing. Each swap is a rename, and rolling back renames
+# the linked originals back: an executable that already ran is never rewritten
+# in place, which would invalidate its signature. An interrupt mid-swap rolls
+# back too.
 mkdir -p "$gobin"
 swap=$(mktemp -d "$gobin/.corpus-install.XXXXXX")
 trap 'rm -rf "$stage" "$swap"' EXIT
@@ -64,14 +64,20 @@ rollback() {
     if [ "$failed" = 0 ]; then
         echo "install stopped; previous binaries restored" >&2
     else
-        echo "install stopped and rollback was incomplete; check $gobin" >&2
+        # Keep the backups: they may be the only copy of the previous binaries.
+        trap 'rm -rf "$stage"' EXIT
+        echo "install stopped and rollback was incomplete; check $gobin, previous binaries are in $swap" >&2
     fi
 }
 trap 'rollback; exit 1' INT TERM HUP
+# Link every current binary before swapping any, so a failure here changes
+# nothing.
 for b in corpus-crawl corpus-findings; do
     if [ -e "$gobin/$b" ]; then
         ln -f "$gobin/$b" "$swap/old-$b"
     fi
+done
+for b in corpus-crawl corpus-findings; do
     swapped="$swapped $b"
     if ! mv -f "$swap/$b" "$gobin/$b"; then
         rollback
