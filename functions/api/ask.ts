@@ -215,15 +215,9 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   // Error bodies are not passed on: 4xx are the client's own (bad request,
   // busy), anything else becomes a generic 502.
   if (!upstream.ok) {
-    // A request the origin turned away as busy didn't run, so it doesn't
-    // count against the client's hourly quota.
-    if (upstream.status === 503) {
-      try {
-        await env.ASK_RATELIMIT.put(key, String(cur), { expiration: (hour + 2) * RATE_WINDOW_SEC });
-      } catch {
-        // The refund is a courtesy; the charge stands if it fails.
-      }
-    }
+    // A busy reply still counts against the hourly quota: KV can't decrement
+    // atomically, and writing back an earlier count would let a client reset
+    // its own counter by provoking busy replies.
     const status = upstream.status === 400 || upstream.status === 503 ? upstream.status : 502;
     const error = status === 400 ? "bad request" : status === 503 ? "ask is busy, try again shortly" : "ask backend failed";
     return new Response(JSON.stringify({ error }), {
