@@ -20,11 +20,10 @@
 // The function is off (503) unless ASK_PUBLIC_ENABLED is "1" and the
 // ASK_RATELIMIT KV binding exists.
 //
-// Rate limit: each IP gets one request per ~12 seconds, refilling up to
-// a 6-request burst, via Cloudflare's KV-style headers. We use the
-// caller's IP (from cf-connecting-ip) and a Cloudflare KV-backed
-// rolling-window counter when bound, otherwise fall through (degraded
-// mode — only when the env binding is missing).
+// Rate limit: each IP gets RATE_LIMIT_PER_WINDOW requests per clock hour.
+// The counter key names the hour, so a request never extends its own window.
+// If KV can't be read or written the request is refused (503): without a
+// working limit nothing is forwarded.
 
 interface Env {
   // The public form stays off unless this is "1". This function holds the
@@ -48,6 +47,13 @@ function corsHeaders(): Record<string, string> {
   };
 }
 
+function unavailable(): Response {
+  return new Response(
+    JSON.stringify({ error: "ask is temporarily unavailable" }),
+    { status: 503, headers: { "Content-Type": "application/json", ...corsHeaders() } },
+  );
+}
+
 export const onRequestOptions: PagesFunction = () =>
   new Response(null, { status: 204, headers: corsHeaders() });
 
@@ -58,16 +64,20 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   // Fail closed: no public proxying without the opt-in flag, the token,
   // and a rate-limit binding.
   if (env.ASK_PUBLIC_ENABLED !== "1" || !env.CORPUS_CRAWL_TOKEN || !env.ASK_RATELIMIT) {
-    return new Response(
-      JSON.stringify({ error: "ask is temporarily unavailable" }),
-      { status: 503, headers: { "Content-Type": "application/json", ...corsHeaders() } },
-    );
+    return unavailable();
   }
 
-  // Per-IP rate limit.
-  const key = `ask:${ip}`;
-  const cur = parseInt((await env.ASK_RATELIMIT.get(key)) || "0", 10);
+  // Per-IP rate limit, one counter per clock hour.
+  const hour = Math.floor(Date.now() / 1000 / RATE_WINDOW_SEC);
+  const key = `ask:${ip}:${hour}`;
+  let cur: number;
+  try {
+    cur = parseInt((await env.ASK_RATELIMIT.get(key)) || "0", 10) || 0;
+  } catch {
+    return unavailable();
+  }
   if (cur >= RATE_LIMIT_PER_WINDOW) {
+    const retryAfter = (hour + 1) * RATE_WINDOW_SEC - Math.floor(Date.now() / 1000);
     return new Response(
       JSON.stringify({
         error: `rate limit reached (${RATE_LIMIT_PER_WINDOW}/hr per IP); try again later`,
@@ -76,14 +86,19 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
         status: 429,
         headers: {
           "Content-Type": "application/json",
-          "Retry-After": String(RATE_WINDOW_SEC),
+          "Retry-After": String(Math.max(retryAfter, 1)),
           ...corsHeaders(),
         },
       },
     );
   }
-  // Best-effort increment; if the put fails the window is just lossy.
-  await env.ASK_RATELIMIT.put(key, String(cur + 1), { expirationTtl: RATE_WINDOW_SEC });
+  // KV is eventually consistent, so concurrent requests can undercount by a
+  // few; the key expires an hour after its own hour ends.
+  try {
+    await env.ASK_RATELIMIT.put(key, String(cur + 1), { expirationTtl: 2 * RATE_WINDOW_SEC });
+  } catch {
+    return unavailable();
+  }
 
   // Forward to the tunnel. The mini's corpus-crawl will do the heavy
   // lifting (synthesize → claude -p) and return JSON. We pass through

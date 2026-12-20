@@ -81,8 +81,11 @@ After the first run produces a PR, review and merge it. Future runs will fire au
    ```bash
    brew services stop cloudflared 2>/dev/null || true
    launchctl bootout "gui/$(id -u)/io.lantern.corpus-cloudflared" 2>/dev/null || true
-   rm -f ~/.cloudflared/cert.pem ~/.cloudflared/config.yml ~/.cloudflared/*.json
+   OLD=<old-tunnel-uuid>   # from the dashboard, or the tunnel: line in config.yml
+   grep -q "$OLD" ~/.cloudflared/config.yml && rm -f ~/.cloudflared/config.yml
+   rm -f ~/.cloudflared/cert.pem ~/.cloudflared/"$OLD".json
    ```
+   This removes only the corpus tunnel's files. Leave any other tunnel's credentials JSON alone.
 3. Delete the old locally managed tunnel in the dashboard. That also disconnects any replica still running with its credentials.
 
 ### 2. Provision (dashboard, from an administrator's browser)
@@ -106,11 +109,11 @@ The script reads the token from stdin. It checks that the token is a connector t
 
 ### 4. Install the fixed binaries and run the connector on the mini
 
-Both `corpus-crawl` and `corpus-findings` shell out to `claude -p`. Restarting the serve agent does not rebuild either one, so build both from the fixed revision and check that the installed binaries match it before any traffic is allowed in.
+Both `corpus-crawl` and `corpus-findings` shell out to `claude -p`. Restarting the serve agent does not rebuild either one, so build both from `main` after the fix is merged (the scheduled updater in `run-crawl.sh` always returns to `main` and reinstalls from it, so a revision that is not on `main` would be rolled back) and check that the installed binaries match it before any traffic is allowed in.
 
 ```bash
 cd ~/code/circumvention-corpus
-git fetch origin && git checkout --detach origin/main   # or the reviewed fix commit
+git checkout main && git pull --ff-only origin main   # the fix must be merged to main first
 export GOBIN="$HOME/go/bin"
 go install ./cmd/corpus-crawl ./cmd/corpus-findings
 codesign --sign - --force "$GOBIN/corpus-crawl" "$GOBIN/corpus-findings"
@@ -184,6 +187,10 @@ project:
    described above. Without it the function returns 503 and nothing
    anonymous reaches the tunnel. This function holds the bearer token,
    so turning it on makes `/ask` reachable by anyone (rate limited).
+4. Redeploy the project so the function picks up the binding and
+   variables: run the deploy workflow (Actions → deploy → Run
+   workflow). Then check that `POST /api/ask` returns 503 while
+   `ASK_PUBLIC_ENABLED` is unset, and an answer once it is `1`.
 
 ## Updating the bot
 
