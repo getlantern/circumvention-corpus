@@ -95,7 +95,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   // KV is eventually consistent, so concurrent requests can undercount by a
   // few; the key expires an hour after its own hour ends.
   try {
-    await env.ASK_RATELIMIT.put(key, String(cur + 1), { expirationTtl: 2 * RATE_WINDOW_SEC });
+    await env.ASK_RATELIMIT.put(key, String(cur + 1), { expiration: (hour + 2) * RATE_WINDOW_SEC });
   } catch {
     return unavailable();
   }

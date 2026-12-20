@@ -81,11 +81,21 @@ After the first run produces a PR, review and merge it. Future runs will fire au
    ```bash
    brew services stop cloudflared 2>/dev/null || true
    launchctl bootout "gui/$(id -u)/io.lantern.corpus-cloudflared" 2>/dev/null || true
-   OLD=<old-tunnel-uuid>   # from the dashboard, or the tunnel: line in config.yml
-   grep -q "$OLD" ~/.cloudflared/config.yml && rm -f ~/.cloudflared/config.yml
-   rm -f ~/.cloudflared/cert.pem ~/.cloudflared/"$OLD".json
+   rm -f ~/.cloudflared/cert.pem
    ```
-   This removes only the corpus tunnel's files. Leave any other tunnel's credentials JSON alone.
+   Then remove the corpus tunnel's own files, and only those. Set `OLD` to its UUID (from the dashboard, or the `tunnel:` line in `config.yml`); nothing is removed unless it is a well-formed UUID:
+   ```bash
+   read -r -p "old corpus tunnel UUID: " OLD
+   if [[ "$OLD" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+       rm -f ~/.cloudflared/"$OLD".json
+       if grep -Eq "^tunnel:[[:space:]]*$OLD[[:space:]]*$" ~/.cloudflared/config.yml 2>/dev/null; then
+           rm -f ~/.cloudflared/config.yml
+       fi
+   else
+       echo "not a tunnel UUID; nothing removed" >&2
+   fi
+   ```
+   Leave any other tunnel's credentials JSON and config alone.
 3. Delete the old locally managed tunnel in the dashboard. That also disconnects any replica still running with its credentials.
 
 ### 2. Provision (dashboard, from an administrator's browser)
@@ -111,16 +121,27 @@ The script reads the token from stdin. It checks that the token is a connector t
 
 Both `corpus-crawl` and `corpus-findings` shell out to `claude -p`. Restarting the serve agent does not rebuild either one, so build both from `main` after the fix is merged (the scheduled updater in `run-crawl.sh` always returns to `main` and reinstalls from it, so a revision that is not on `main` would be rolled back) and check that the installed binaries match it before any traffic is allowed in.
 
+Run the build in a subshell that stops at the first failure, so a failed
+checkout, pull, build or signature never leaves an old binary looking current:
+
 ```bash
 cd ~/code/circumvention-corpus
-git checkout main && git pull --ff-only origin main   # the fix must be merged to main first
+(
+set -euo pipefail
+test -z "$(git status --porcelain)" || { echo "working tree not clean" >&2; exit 1; }
+git fetch origin
+git checkout main
+git merge --ff-only origin/main       # the fix must be merged to main first
+want=$(git rev-parse origin/main)
 export GOBIN="$HOME/go/bin"
 go install ./cmd/corpus-crawl ./cmd/corpus-findings
 codesign --sign - --force "$GOBIN/corpus-crawl" "$GOBIN/corpus-findings"
 for b in corpus-crawl corpus-findings; do
-    go version -m "$GOBIN/$b" | grep vcs.revision    # must equal: git rev-parse HEAD
+    got=$(go version -m "$GOBIN/$b" | awk '$2 == "vcs.revision" {print $3}')
+    [ "$got" = "$want" ] || { echo "$b is $got, want $want" >&2; exit 1; }
 done
-git rev-parse HEAD
+echo "installed $want"
+)
 rm -f ./corpus-findings   # a stale repo-root copy would be found before $GOBIN
 
 # New application bearer. The old one may have been exposed; replace it
@@ -182,15 +203,15 @@ project:
    `circumvention-corpus-ask-ratelimit`, then bind it to the Pages
    project as `ASK_RATELIMIT`. Required: without it the function
    returns 503. Each IP gets 6 requests/hour.
-3. Add `ASK_PUBLIC_ENABLED` = `1` only after the mini runs a
-   `corpus-crawl` built with the locked-down `claude -p` invocation
-   described above. Without it the function returns 503 and nothing
-   anonymous reaches the tunnel. This function holds the bearer token,
-   so turning it on makes `/ask` reachable by anyone (rate limited).
-4. Redeploy the project so the function picks up the binding and
-   variables: run the deploy workflow (Actions → deploy → Run
-   workflow). Then check that `POST /api/ask` returns 503 while
-   `ASK_PUBLIC_ENABLED` is unset, and an answer once it is `1`.
+3. Redeploy with the binding and token but without `ASK_PUBLIC_ENABLED`
+   (Pages reads variables and bindings only at deploy time): run the
+   deploy workflow (Actions → deploy → Run workflow). Check that
+   `POST /api/ask` returns 503.
+4. Only after the mini runs a `corpus-crawl` built with the locked-down
+   `claude -p` invocation described above, add `ASK_PUBLIC_ENABLED` =
+   `1` and run the deploy workflow again. Then check that `/api/ask`
+   answers. This function holds the bearer token, so turning it on
+   makes `/ask` reachable by anyone (rate limited).
 
 ## Updating the bot
 
