@@ -38,24 +38,47 @@ for b in corpus-crawl corpus-findings; do
     fi
 done
 
-# Replace both or neither: keep the current pair aside, and put it back if
-# either move fails.
+# Replace both or neither. Both new binaries are first copied next to the
+# installed ones, so a full disk fails here with nothing changed. Each swap is a
+# rename, and the old file is kept by a hard link, so rolling back renames the
+# original files back: an executable that already ran is never rewritten in
+# place, which would invalidate its signature. An interrupt mid-swap rolls back
+# too.
 mkdir -p "$gobin"
-backup="$stage/previous"
-mkdir -p "$backup"
-for b in corpus-crawl corpus-findings; do
-    if [ -e "$gobin/$b" ]; then cp -p "$gobin/$b" "$backup/$b"; fi
-done
-restore() {
-    for b in corpus-crawl corpus-findings; do
-        if [ -e "$backup/$b" ]; then cp -p "$backup/$b" "$gobin/$b"; else rm -f "$gobin/$b"; fi
+swap=$(mktemp -d "$gobin/.corpus-install.XXXXXX")
+trap 'rm -rf "$stage" "$swap"' EXIT
+cp "$stage/corpus-crawl" "$stage/corpus-findings" "$swap/"
+swapped=""
+rollback() {
+    local b failed=0
+    trap '' INT TERM HUP
+    for b in $swapped; do
+        if [ "$swap/old-$b" -ef "$gobin/$b" ]; then
+            continue # never replaced
+        elif [ -e "$swap/old-$b" ]; then
+            mv -f "$swap/old-$b" "$gobin/$b" || failed=1
+        else
+            rm -f "$gobin/$b" || failed=1
+        fi
     done
-    echo "install failed; previous binaries restored" >&2
+    if [ "$failed" = 0 ]; then
+        echo "install stopped; previous binaries restored" >&2
+    else
+        echo "install stopped and rollback was incomplete; check $gobin" >&2
+    fi
 }
-if ! { mv -f "$stage/corpus-crawl" "$gobin/corpus-crawl" && mv -f "$stage/corpus-findings" "$gobin/corpus-findings"; }; then
-    restore
-    exit 1
-fi
+trap 'rollback; exit 1' INT TERM HUP
+for b in corpus-crawl corpus-findings; do
+    if [ -e "$gobin/$b" ]; then
+        ln -f "$gobin/$b" "$swap/old-$b"
+    fi
+    swapped="$swapped $b"
+    if ! mv -f "$swap/$b" "$gobin/$b"; then
+        rollback
+        exit 1
+    fi
+done
+trap - INT TERM HUP
 # A stale copy in the repository root would be found before $GOBIN.
 rm -f ./corpus-findings
 echo "installed corpus-crawl and corpus-findings at $want"
