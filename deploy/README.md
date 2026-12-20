@@ -131,13 +131,17 @@ bearer or starts a service on an old binary:
 ```bash
 cd ~/code/circumvention-corpus
 bash -euo pipefail <<'DEPLOY'
+# The installer itself arrives with the fix, so bring main up to date first.
+git fetch origin
+git checkout main
+git merge --ff-only origin/main
 bash deploy/install-fixed-binaries.sh
 
 # New application bearer. The old one may have been exposed; replace it
 # here and in the Pages secret (see "Wiring up corpus.lantern.io/ask").
 mkdir -p ~/.config/lantern
 (umask 077; openssl rand -hex 24 > ~/.config/lantern/corpus-crawl-token)
-bash deploy/install-launchd.sh serve
+TOKEN_FILE="$HOME/.config/lantern/corpus-crawl-token" bash deploy/install-launchd.sh serve
 launchctl kickstart -k "gui/$(id -u)/io.lantern.corpus-crawl-serve"
 sleep 2
 curl -fsS http://127.0.0.1:8788/healthz

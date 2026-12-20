@@ -8,7 +8,8 @@ set -euo pipefail
 
 gobin="${GOBIN:-$HOME/go/bin}"
 
-if [ -n "$(git status --porcelain)" ]; then
+status=$(git status --porcelain)
+if [ -n "$status" ]; then
     echo "working tree not clean; commit or stash first" >&2
     exit 1
 fi
@@ -28,17 +29,33 @@ trap 'rm -rf "$stage"' EXIT
 GOBIN="$stage" go install ./cmd/corpus-crawl ./cmd/corpus-findings
 for b in corpus-crawl corpus-findings; do
     codesign --sign - --force "$stage/$b"
-    got=$(go version -m "$stage/$b" | awk '$1 == "build" && sub(/^vcs\.revision=/, "", $2) {print $2}')
-    if [ "$got" != "$want" ]; then
-        echo "$b was built at '${got:-unknown}', want $want" >&2
+    meta=$(go version -m "$stage/$b")
+    got=$(awk '$1 == "build" && sub(/^vcs\.revision=/, "", $2) {print $2}' <<<"$meta")
+    modified=$(awk '$1 == "build" && sub(/^vcs\.modified=/, "", $2) {print $2}' <<<"$meta")
+    if [ "$got" != "$want" ] || [ "$modified" != "false" ]; then
+        echo "$b was built at '${got:-unknown}' (modified=${modified:-unknown}), want $want unmodified" >&2
         exit 1
     fi
 done
 
+# Replace both or neither: keep the current pair aside, and put it back if
+# either move fails.
 mkdir -p "$gobin"
+backup="$stage/previous"
+mkdir -p "$backup"
 for b in corpus-crawl corpus-findings; do
-    mv -f "$stage/$b" "$gobin/$b"
+    if [ -e "$gobin/$b" ]; then cp -p "$gobin/$b" "$backup/$b"; fi
 done
+restore() {
+    for b in corpus-crawl corpus-findings; do
+        if [ -e "$backup/$b" ]; then cp -p "$backup/$b" "$gobin/$b"; else rm -f "$gobin/$b"; fi
+    done
+    echo "install failed; previous binaries restored" >&2
+}
+if ! { mv -f "$stage/corpus-crawl" "$gobin/corpus-crawl" && mv -f "$stage/corpus-findings" "$gobin/corpus-findings"; }; then
+    restore
+    exit 1
+fi
 # A stale copy in the repository root would be found before $GOBIN.
 rm -f ./corpus-findings
 echo "installed corpus-crawl and corpus-findings at $want"
