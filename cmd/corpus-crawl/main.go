@@ -43,6 +43,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -3059,11 +3060,47 @@ type askResponse struct {
 
 // maxConcurrentAsks bounds how many /ask requests run at once, each of which
 // can start a claude process, so a burst that gets past the per-IP limit in
-// front of this server can't pile up runs on the host. Errors sent back carry
-// no detail: it goes to the log, since the public proxy passes them through.
-const maxConcurrentAsks = 2
+// front of this server can't pile up runs on the host. A client, named by the
+// X-Ask-Client header the authenticated Pages proxy sets, gets one at a time,
+// so one client can't hold every slot. Errors sent back carry no detail: it
+// goes to the log, since the public proxy passes them through.
+const maxConcurrentAsks = 3
 
-var askSlots = make(chan struct{}, maxConcurrentAsks)
+var (
+	askSlots    = make(chan struct{}, maxConcurrentAsks)
+	askMu       sync.Mutex
+	askInFlight = map[string]bool{}
+)
+
+// acquireAsk reserves a slot for client, or reports false when the client
+// already has a request running or every slot is taken.
+func acquireAsk(client string) (release func(), ok bool) {
+	askMu.Lock()
+	// An empty client (a caller that doesn't send the header) gets only the
+	// global cap, rather than all such callers sharing one turn.
+	if client != "" && askInFlight[client] {
+		askMu.Unlock()
+		return nil, false
+	}
+	select {
+	case askSlots <- struct{}{}:
+	default:
+		askMu.Unlock()
+		return nil, false
+	}
+	if client != "" {
+		askInFlight[client] = true
+	}
+	askMu.Unlock()
+	return func() {
+		askMu.Lock()
+		if client != "" {
+			delete(askInFlight, client)
+		}
+		askMu.Unlock()
+		<-askSlots
+	}, true
+}
 
 func askHandler(w http.ResponseWriter, r *http.Request, authToken, corpusRoot string) {
 	if r.Method != http.MethodPost {
@@ -3086,14 +3123,13 @@ func askHandler(w http.ResponseWriter, r *http.Request, authToken, corpusRoot st
 		return
 	}
 
-	select {
-	case askSlots <- struct{}{}:
-		defer func() { <-askSlots }()
-	default:
+	release, ok := acquireAsk(r.Header.Get("X-Ask-Client"))
+	if !ok {
 		w.Header().Set("Retry-After", "30")
 		http.Error(w, "busy, try again shortly", http.StatusServiceUnavailable)
 		return
 	}
+	defer release()
 
 	// Server-Sent Events when the client opts in. The web UI sets
 	// Accept: text/event-stream so it can render the bundle (300ms)

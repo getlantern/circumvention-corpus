@@ -248,20 +248,41 @@ func TestRunClaudeAskPassesSystemPromptAndStdin(t *testing.T) {
 	}
 }
 
-func TestAskRefusesWhenAllSlotsAreBusy(t *testing.T) {
-	for i := 0; i < maxConcurrentAsks; i++ {
-		askSlots <- struct{}{}
+func TestAskRefusesWhenBusy(t *testing.T) {
+	ask := func(client string) int {
+		req := httptest.NewRequest(http.MethodPost, "/ask", strings.NewReader(`{"question":"how does the GFW detect shadowsocks?"}`))
+		req.Header.Set("Authorization", "Bearer secret-token")
+		req.Header.Set("X-Ask-Client", client)
+		rec := httptest.NewRecorder()
+		askHandler(rec, req, "secret-token", t.TempDir())
+		return rec.Code
 	}
-	defer func() {
-		for i := 0; i < maxConcurrentAsks; i++ {
-			<-askSlots
+
+	release, ok := acquireAsk("a")
+	if !ok {
+		t.Fatal("first slot refused")
+	}
+	if got := ask("a"); got != http.StatusServiceUnavailable {
+		t.Fatalf("second request from the same client: status = %d, want 503", got)
+	}
+	var others []func()
+	for i := 1; i < maxConcurrentAsks; i++ {
+		r, ok := acquireAsk(string(rune('b' + i)))
+		if !ok {
+			t.Fatalf("slot %d refused to a new client", i)
 		}
-	}()
-	req := httptest.NewRequest(http.MethodPost, "/ask", strings.NewReader(`{"question":"how does the GFW detect shadowsocks?"}`))
-	req.Header.Set("Authorization", "Bearer secret-token")
-	rec := httptest.NewRecorder()
-	askHandler(rec, req, "secret-token", t.TempDir())
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503 while every slot is taken", rec.Code)
+		others = append(others, r)
+	}
+	if got := ask("z"); got != http.StatusServiceUnavailable {
+		t.Fatalf("new client with every slot taken: status = %d, want 503", got)
+	}
+	release()
+	for _, r := range others {
+		r()
+	}
+	if r, ok := acquireAsk("a"); !ok {
+		t.Fatal("client a still refused after its request ended")
+	} else {
+		r()
 	}
 }

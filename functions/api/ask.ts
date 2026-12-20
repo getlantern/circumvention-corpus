@@ -82,9 +82,12 @@ async function readLimited(req: Request, limit: number): Promise<Uint8Array> {
 }
 
 // clientKey groups IPv6 clients by /64, since one host usually has a whole
-// /64 to rotate through. IPv4 addresses are used as they are.
+// /64 to rotate through. IPv4 addresses, mapped into IPv6 or not, are used as
+// they are.
 function clientKey(ip: string): string {
   if (!ip.includes(":")) return ip;
+  // IPv4-mapped or -embedded (::ffff:1.2.3.4): key on the IPv4 address.
+  if (ip.includes(".")) return ip.slice(ip.lastIndexOf(":") + 1);
   const [headPart, tailPart = ""] = ip.split("::");
   const head = headPart ? headPart.split(":") : [];
   const tail = tailPart ? tailPart.split(":") : [];
@@ -110,7 +113,8 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
 
   // Per-IP rate limit, one counter per clock hour.
   const hour = Math.floor(Date.now() / 1000 / RATE_WINDOW_SEC);
-  const key = `ask:${clientKey(ip)}:${hour}`;
+  const client = clientKey(ip);
+  const key = `ask:${client}:${hour}`;
   let cur: number;
   try {
     cur = parseInt((await env.ASK_RATELIMIT.get(key)) || "0", 10) || 0;
@@ -178,6 +182,8 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
       headers: {
         "Content-Type": "application/json",
         Authorization: "Bearer " + env.CORPUS_CRAWL_TOKEN,
+        // The origin runs one request per client at a time.
+        "X-Ask-Client": client,
         Accept: accept,
       },
       body: JSON.stringify(body),
@@ -209,6 +215,15 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   // Error bodies are not passed on: 4xx are the client's own (bad request,
   // busy), anything else becomes a generic 502.
   if (!upstream.ok) {
+    // A request the origin turned away as busy didn't run, so it doesn't
+    // count against the client's hourly quota.
+    if (upstream.status === 503) {
+      try {
+        await env.ASK_RATELIMIT.put(key, String(cur), { expiration: (hour + 2) * RATE_WINDOW_SEC });
+      } catch {
+        // The refund is a courtesy; the charge stands if it fails.
+      }
+    }
     const status = upstream.status === 400 || upstream.status === 503 ? upstream.status : 502;
     const error = status === 400 ? "bad request" : status === 503 ? "ask is busy, try again shortly" : "ask backend failed";
     return new Response(JSON.stringify({ error }), {
