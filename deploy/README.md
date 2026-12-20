@@ -83,17 +83,18 @@ After the first run produces a PR, review and merge it. Future runs will fire au
    launchctl bootout "gui/$(id -u)/io.lantern.corpus-cloudflared" 2>/dev/null || true
    rm -f ~/.cloudflared/cert.pem
    ```
-   Then remove the corpus tunnel's own files, and only those. Set `OLD` to its UUID (from the dashboard, or the `tunnel:` line in `config.yml`); nothing is removed unless it is a well-formed UUID:
+   Then remove the corpus tunnel's own files, and only those. Put its UUID (from the dashboard, or the `tunnel:` line in `config.yml`) in place of the placeholder. The snippet runs under bash whatever your shell is, and removes nothing unless it is given a well-formed UUID:
    ```bash
-   read -r -p "old corpus tunnel UUID: " OLD
-   if [[ "$OLD" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
-       rm -f ~/.cloudflared/"$OLD".json
-       if grep -Eq "^tunnel:[[:space:]]*$OLD[[:space:]]*$" ~/.cloudflared/config.yml 2>/dev/null; then
-           rm -f ~/.cloudflared/config.yml
-       fi
-   else
-       echo "not a tunnel UUID; nothing removed" >&2
+   bash -c '
+   old=$1
+   if [[ ! "$old" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+       echo "not a tunnel UUID; nothing removed" >&2; exit 1
    fi
+   rm -f ~/.cloudflared/"$old".json
+   if grep -Eq "^tunnel:[[:space:]]*$old[[:space:]]*$" ~/.cloudflared/config.yml 2>/dev/null; then
+       rm -f ~/.cloudflared/config.yml
+   fi
+   ' _ "<old-tunnel-uuid>"
    ```
    Leave any other tunnel's credentials JSON and config alone.
 3. Delete the old locally managed tunnel in the dashboard. That also disconnects any replica still running with its credentials.
@@ -121,28 +122,16 @@ The script reads the token from stdin. It checks that the token is a connector t
 
 Both `corpus-crawl` and `corpus-findings` shell out to `claude -p`. Restarting the serve agent does not rebuild either one, so build both from `main` after the fix is merged (the scheduled updater in `run-crawl.sh` always returns to `main` and reinstalls from it, so a revision that is not on `main` would be rolled back) and check that the installed binaries match it before any traffic is allowed in.
 
-Run the build in a subshell that stops at the first failure, so a failed
-checkout, pull, build or signature never leaves an old binary looking current:
+Everything up to starting the connector runs as one bash script that stops at
+the first failure. `deploy/install-fixed-binaries.sh` builds both binaries from
+`origin/main` into a temporary directory, checks their embedded revision, and
+only then replaces the installed ones, so a failed step never rotates the
+bearer or starts a service on an old binary:
 
 ```bash
 cd ~/code/circumvention-corpus
-(
-set -euo pipefail
-test -z "$(git status --porcelain)" || { echo "working tree not clean" >&2; exit 1; }
-git fetch origin
-git checkout main
-git merge --ff-only origin/main       # the fix must be merged to main first
-want=$(git rev-parse origin/main)
-export GOBIN="$HOME/go/bin"
-go install ./cmd/corpus-crawl ./cmd/corpus-findings
-codesign --sign - --force "$GOBIN/corpus-crawl" "$GOBIN/corpus-findings"
-for b in corpus-crawl corpus-findings; do
-    got=$(go version -m "$GOBIN/$b" | awk '$2 == "vcs.revision" {print $3}')
-    [ "$got" = "$want" ] || { echo "$b is $got, want $want" >&2; exit 1; }
-done
-echo "installed $want"
-)
-rm -f ./corpus-findings   # a stale repo-root copy would be found before $GOBIN
+bash -euo pipefail <<'DEPLOY'
+bash deploy/install-fixed-binaries.sh
 
 # New application bearer. The old one may have been exposed; replace it
 # here and in the Pages secret (see "Wiring up corpus.lantern.io/ask").
@@ -150,6 +139,7 @@ mkdir -p ~/.config/lantern
 (umask 077; openssl rand -hex 24 > ~/.config/lantern/corpus-crawl-token)
 bash deploy/install-launchd.sh serve
 launchctl kickstart -k "gui/$(id -u)/io.lantern.corpus-crawl-serve"
+sleep 2
 curl -fsS http://127.0.0.1:8788/healthz
 
 # Connector: `cloudflared tunnel run --token-file`, nothing else.
@@ -157,7 +147,13 @@ mkdir -p ~/Library/Logs ~/Library/LaunchAgents
 cp deploy/io.lantern.corpus-cloudflared.plist ~/Library/LaunchAgents/
 launchctl bootout "gui/$(id -u)/io.lantern.corpus-cloudflared" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/io.lantern.corpus-cloudflared.plist
+echo "deployed"
+DEPLOY
+```
 
+Then check it from outside:
+
+```bash
 # Test
 TOKEN=$(cat ~/.config/lantern/corpus-crawl-token)
 curl https://crawl.lantern.io/healthz                       # "ok"
