@@ -3066,8 +3066,8 @@ type askResponse struct {
 // sharing an address (CGNAT) or reloading the page still get through. Errors sent back carry no detail: it
 // goes to the log, since the public proxy passes them through.
 const (
-	maxConcurrentAsks = 3
-	maxAsksPerClient  = 2
+	maxConcurrentAsks = 6
+	maxAsksPerClient  = 2 // a third of the slots: three clients to fill them
 )
 
 var (

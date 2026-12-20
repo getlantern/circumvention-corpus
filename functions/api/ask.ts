@@ -86,17 +86,44 @@ async function readLimited(req: Request, limit: number): Promise<Uint8Array> {
 // they are.
 function clientKey(ip: string): string {
   if (!ip.includes(":")) return ip;
-  // IPv4-mapped (::ffff:1.2.3.4): key on the IPv4 address.
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
-  if (mapped) return mapped[1];
-  const [headPart, tailPart = ""] = ip.split("::");
-  const head = headPart ? headPart.split(":") : [];
-  const tail = tailPart ? tailPart.split(":") : [];
-  const zeros = Array(Math.max(0, 8 - head.length - tail.length)).fill("0");
-  return [...head, ...zeros, ...tail]
-    .slice(0, 4)
-    .map((g) => (parseInt(g, 16) || 0).toString(16))
-    .join(":") + "::/64";
+  const groups = expandIPv6(ip);
+  if (!groups) return ip;
+  // ::ffff:0:0/96 is IPv4-mapped, in any spelling: key on the IPv4 address.
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    return [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff].join(".");
+  }
+  return groups.slice(0, 4).map((g) => g.toString(16)).join(":") + "::/64";
+}
+
+// expandIPv6 returns the eight 16-bit groups of an IPv6 address, including
+// one ending in a dotted IPv4 part, or null if it doesn't parse.
+function expandIPv6(ip: string): number[] | null {
+  const parts = ip.split("::");
+  if (parts.length > 2) return null;
+  const toGroups = (s: string): number[] | null => {
+    if (s === "") return [];
+    const out: number[] = [];
+    const fields = s.split(":");
+    for (let k = 0; k < fields.length; k++) {
+      const f = fields[k];
+      if (k === fields.length - 1 && f.includes(".")) {
+        const o = f.split(".").map(Number);
+        if (o.length !== 4 || o.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+        out.push((o[0] << 8) | o[1], (o[2] << 8) | o[3]);
+      } else if (/^[0-9a-f]{1,4}$/i.test(f)) {
+        out.push(parseInt(f, 16));
+      } else {
+        return null;
+      }
+    }
+    return out;
+  };
+  const head = toGroups(parts[0]);
+  const tail = parts.length === 2 ? toGroups(parts[1]) : [];
+  if (!head || !tail) return null;
+  const fill = 8 - head.length - tail.length;
+  if (parts.length === 2 ? fill < 1 : fill !== 0) return null;
+  return [...head, ...Array(fill).fill(0), ...tail];
 }
 
 export const onRequestOptions: PagesFunction = () =>
