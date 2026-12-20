@@ -23,7 +23,7 @@
 // Rate limit: each IP gets RATE_LIMIT_PER_WINDOW requests per clock hour.
 // The counter key names the hour, so a request never extends its own window.
 // If KV can't be read or written the request is refused (503): without a
-// working limit nothing is forwarded.
+// working limit nothing is forwarded. IPv6 clients are counted per /64.
 
 interface Env {
   // The public form stays off unless this is "1". This function holds the
@@ -54,6 +54,47 @@ function unavailable(): Response {
   );
 }
 
+// readLimited reads at most limit bytes of the body, cancelling the stream as
+// soon as it is exceeded, so a body without Content-Length can't be buffered
+// whole first.
+async function readLimited(req: Request, limit: number): Promise<Uint8Array> {
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      throw new Error("too large");
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return out;
+}
+
+// clientKey groups IPv6 clients by /64, since one host usually has a whole
+// /64 to rotate through. IPv4 addresses are used as they are.
+function clientKey(ip: string): string {
+  if (!ip.includes(":")) return ip;
+  const [headPart, tailPart = ""] = ip.split("::");
+  const head = headPart ? headPart.split(":") : [];
+  const tail = tailPart ? tailPart.split(":") : [];
+  const zeros = Array(Math.max(0, 8 - head.length - tail.length)).fill("0");
+  return [...head, ...zeros, ...tail]
+    .slice(0, 4)
+    .map((g) => (parseInt(g, 16) || 0).toString(16))
+    .join(":") + "::/64";
+}
+
 export const onRequestOptions: PagesFunction = () =>
   new Response(null, { status: 204, headers: corsHeaders() });
 
@@ -69,7 +110,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
 
   // Per-IP rate limit, one counter per clock hour.
   const hour = Math.floor(Date.now() / 1000 / RATE_WINDOW_SEC);
-  const key = `ask:${ip}:${hour}`;
+  const key = `ask:${clientKey(ip)}:${hour}`;
   let cur: number;
   try {
     cur = parseInt((await env.ASK_RATELIMIT.get(key)) || "0", 10) || 0;
@@ -92,8 +133,9 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
       },
     );
   }
-  // KV is eventually consistent, so concurrent requests can undercount by a
-  // few; the key expires an hour after its own hour ends.
+  // KV has no atomic increment, so a burst of concurrent requests can all
+  // pass before any write lands; the origin caps concurrent runs, which bounds
+  // that. The key expires an hour after its own hour ends.
   try {
     await env.ASK_RATELIMIT.put(key, String(cur + 1), { expiration: (hour + 2) * RATE_WINDOW_SEC });
   } catch {
@@ -109,8 +151,7 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
   try {
     const declared = Number(ctx.request.headers.get("Content-Length") || "0");
     if (declared > MAX_BODY_BYTES) throw new Error("too large");
-    const bytes = new Uint8Array(await ctx.request.arrayBuffer());
-    if (bytes.byteLength > MAX_BODY_BYTES) throw new Error("too large");
+    const bytes = await readLimited(ctx.request, MAX_BODY_BYTES);
     const parsed = JSON.parse(new TextDecoder().decode(bytes));
     if (typeof parsed?.question !== "string") throw new Error("bad question");
     body = {
@@ -163,6 +204,16 @@ export const onRequestPost: PagesFunction<Env> = async (ctx) => {
         "X-Accel-Buffering": "no",
         ...corsHeaders(),
       },
+    });
+  }
+  // Error bodies are not passed on: 4xx are the client's own (bad request,
+  // busy), anything else becomes a generic 502.
+  if (!upstream.ok) {
+    const status = upstream.status === 400 || upstream.status === 503 ? upstream.status : 502;
+    const error = status === 400 ? "bad request" : status === 503 ? "ask is busy, try again shortly" : "ask backend failed";
+    return new Response(JSON.stringify({ error }), {
+      status,
+      headers: { "Content-Type": "application/json", ...corsHeaders() },
     });
   }
   const text = await upstream.text();

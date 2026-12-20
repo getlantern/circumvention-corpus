@@ -247,3 +247,21 @@ func TestRunClaudeAskPassesSystemPromptAndStdin(t *testing.T) {
 		t.Fatalf("stdin = %q, %v", stdin, err)
 	}
 }
+
+func TestAskRefusesWhenAllSlotsAreBusy(t *testing.T) {
+	for i := 0; i < maxConcurrentAsks; i++ {
+		askSlots <- struct{}{}
+	}
+	defer func() {
+		for i := 0; i < maxConcurrentAsks; i++ {
+			<-askSlots
+		}
+	}()
+	req := httptest.NewRequest(http.MethodPost, "/ask", strings.NewReader(`{"question":"how does the GFW detect shadowsocks?"}`))
+	req.Header.Set("Authorization", "Bearer secret-token")
+	rec := httptest.NewRecorder()
+	askHandler(rec, req, "secret-token", t.TempDir())
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 while every slot is taken", rec.Code)
+	}
+}

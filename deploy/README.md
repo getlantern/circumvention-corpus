@@ -140,7 +140,10 @@ bash deploy/install-fixed-binaries.sh
 # New application bearer. The old one may have been exposed; replace it
 # here and in the Pages secret (see "Wiring up corpus.lantern.io/ask").
 mkdir -p ~/.config/lantern
-(umask 077; openssl rand -hex 24 > ~/.config/lantern/corpus-crawl-token)
+# Written to a new file and renamed, so an older copy's looser mode doesn't
+# carry over.
+(umask 077; openssl rand -hex 24 > ~/.config/lantern/corpus-crawl-token.new)
+mv -f ~/.config/lantern/corpus-crawl-token.new ~/.config/lantern/corpus-crawl-token
 TOKEN_FILE="$HOME/.config/lantern/corpus-crawl-token" bash deploy/install-launchd.sh serve
 launchctl kickstart -k "gui/$(id -u)/io.lantern.corpus-crawl-serve"
 sleep 2

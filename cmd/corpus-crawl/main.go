@@ -3057,6 +3057,14 @@ type askResponse struct {
 	Elapsed  string          `json:"elapsed_ms"`
 }
 
+// maxConcurrentAsks bounds how many /ask requests run at once, each of which
+// can start a claude process, so a burst that gets past the per-IP limit in
+// front of this server can't pile up runs on the host. Errors sent back carry
+// no detail: it goes to the log, since the public proxy passes them through.
+const maxConcurrentAsks = 2
+
+var askSlots = make(chan struct{}, maxConcurrentAsks)
+
 func askHandler(w http.ResponseWriter, r *http.Request, authToken, corpusRoot string) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST required", 405)
@@ -3078,6 +3086,15 @@ func askHandler(w http.ResponseWriter, r *http.Request, authToken, corpusRoot st
 		return
 	}
 
+	select {
+	case askSlots <- struct{}{}:
+		defer func() { <-askSlots }()
+	default:
+		w.Header().Set("Retry-After", "30")
+		http.Error(w, "busy, try again shortly", http.StatusServiceUnavailable)
+		return
+	}
+
 	// Server-Sent Events when the client opts in. The web UI sets
 	// Accept: text/event-stream so it can render the bundle (300ms)
 	// and "Claude is thinking…" status before the LLM finishes
@@ -3095,7 +3112,7 @@ func askHandler(w http.ResponseWriter, r *http.Request, authToken, corpusRoot st
 	bundle, err := fetchSynthesizeBundle(ctx, req)
 	if err != nil {
 		log.Printf("/ask synthesize fetch: %v", err)
-		http.Error(w, "synthesize backend unavailable: "+err.Error(), 502)
+		http.Error(w, "synthesize backend unavailable", 502)
 		return
 	}
 
@@ -3115,7 +3132,7 @@ func askHandler(w http.ResponseWriter, r *http.Request, authToken, corpusRoot st
 	answer, err := runClaudeAsk(ctx, corpusRoot, prompt)
 	if err != nil {
 		log.Printf("/ask claude: %v", err)
-		http.Error(w, "claude execution failed: "+err.Error(), 502)
+		http.Error(w, "claude execution failed", 502)
 		return
 	}
 
@@ -3196,7 +3213,7 @@ func askHandlerSSE(w http.ResponseWriter, r *http.Request, q string, req askRequ
 	bundle, err := fetchSynthesizeBundle(ctx, req)
 	if err != nil {
 		log.Printf("/ask sse synthesize: %v", err)
-		send("error", map[string]string{"message": "synthesize backend unavailable: " + err.Error()})
+		send("error", map[string]string{"message": "synthesize backend unavailable"})
 		return
 	}
 	send("bundle", json.RawMessage(bundle))
@@ -3215,7 +3232,7 @@ func askHandlerSSE(w http.ResponseWriter, r *http.Request, q string, req askRequ
 	answer, err := runClaudeAsk(ctx, corpusRoot, prompt)
 	if err != nil {
 		log.Printf("/ask sse claude: %v", err)
-		send("error", map[string]string{"message": "claude execution failed: " + err.Error()})
+		send("error", map[string]string{"message": "claude execution failed"})
 		return
 	}
 	send("answer", askResponse{

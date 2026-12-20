@@ -42,8 +42,9 @@ fi
 
 # The remote side refuses to proceed while an account credential is
 # present, writes to a private temp file, and replaces the old token
-# only after the whole token arrived.
-printf '%s\n' "$token" | ssh -a -x -o ClearAllForwardings=yes "$host" '
+# only after the end marker arrived, so a dropped connection leaves the
+# working token in place.
+printf '%s\nEND\n' "$token" | ssh -a -x -o ClearAllForwardings=yes "$host" '
     set -eu
     umask 077
     if [ -e ~/.cloudflared/cert.pem ]; then
@@ -53,8 +54,11 @@ printf '%s\n' "$token" | ssh -a -x -o ClearAllForwardings=yes "$host" '
     install -d -m 700 ~/.cloudflared
     tmp=$(mktemp ~/.cloudflared/.corpus-crawl-token.XXXXXXXX)
     trap "rm -f \"$tmp\"" EXIT
-    cat > "$tmp"
-    [ -s "$tmp" ]
+    IFS= read -r tok
+    IFS= read -r end
+    [ -n "$tok" ]
+    [ "$end" = END ]
+    printf "%s\n" "$tok" > "$tmp"
     chmod 600 "$tmp"
     mv -f "$tmp" ~/.cloudflared/corpus-crawl.token
     trap - EXIT

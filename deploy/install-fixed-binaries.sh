@@ -86,5 +86,7 @@ for b in corpus-crawl corpus-findings; do
 done
 trap - INT TERM HUP
 # A stale copy in the repository root would be found before $GOBIN.
-rm -f ./corpus-findings
+if ! [ "$gobin" -ef . ]; then
+    rm -f ./corpus-findings
+fi
 echo "installed corpus-crawl and corpus-findings at $want"
