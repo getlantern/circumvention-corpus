@@ -1520,7 +1520,8 @@ const askBody = `
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const question = q.value.trim();
-    if (!question) return;
+    // The keyboard shortcut submits even while the button is disabled.
+    if (!question || submit.disabled) return;
 
     submit.disabled = true;
     result.hidden = true;
@@ -1542,6 +1543,7 @@ const askBody = `
     let gotError = false;
     let claudeStart = 0;
     let claudeCycle = null;
+    let claudeTick = null;
     let bundleFindings = [];
 
     function startClaudePhase() {
@@ -1580,12 +1582,12 @@ const askBody = `
         tickElapsed();
       }, 2500);
       // Update the elapsed counter every second between cycles too.
-      claudeCycle._sec = setInterval(tickElapsed, 1000);
+      claudeTick = setInterval(tickElapsed, 1000);
     }
     function stopClaudePhase() {
       if (claudeCycle) {
         clearInterval(claudeCycle);
-        if (claudeCycle._sec) clearInterval(claudeCycle._sec);
+        clearInterval(claudeTick);
         claudeCycle = null;
       }
     }
@@ -1599,7 +1601,7 @@ const askBody = `
         bundleCount.textContent = findings.length;
         for (const f of findings) appendFinding(f);
         result.hidden = false;
-        startClaudePhase();
+        if (findings.length > 0) startClaudePhase();
       }
       else if (name === 'claude-start') {
         // Ensure phase is running even if bundle arrived without findings list.

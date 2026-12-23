@@ -1,8 +1,10 @@
 // Request limits for /api/ask, counted in Workers KV.
 //
-// KV is eventually consistent and has no atomic increment, so a burst of
-// concurrent requests can pass before a write lands. These limits bound
-// ordinary use; the spend limit on the API key is the hard ceiling.
+// The counts are approximate. KV has no atomic increment, and a location can
+// read a value up to a minute or so old, so concurrent requests, or requests
+// from different places, can be undercounted. KV also accepts only about one
+// write a second to a key, so two answers starting in the same second can get
+// the second one refused. The spend limit on the API key is the hard ceiling.
 
 const HOUR_SEC = 60 * 60;
 const DAY_SEC = 24 * HOUR_SEC;
@@ -34,10 +36,10 @@ export async function takeSlot(
   if (dayCount >= limits.perDay) {
     return { ok: false, reason: "daily", retryAfterSec: (day + 1) * DAY_SEC - now };
   }
-  await Promise.all([
-    kv.put(clientSlot, String(clientCount + 1), { expiration: (hour + 2) * HOUR_SEC }),
-    kv.put(daySlot, String(dayCount + 1), { expiration: (day + 2) * DAY_SEC }),
-  ]);
+  // The shared key is the one likely to be refused, so write it first: a
+  // refusal then doesn't use up one of the client's own slots.
+  await kv.put(daySlot, String(dayCount + 1), { expiration: (day + 2) * DAY_SEC });
+  await kv.put(clientSlot, String(clientCount + 1), { expiration: (hour + 2) * HOUR_SEC });
   return { ok: true };
 }
 

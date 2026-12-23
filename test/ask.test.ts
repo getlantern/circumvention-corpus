@@ -97,7 +97,7 @@ describe("/api/ask", () => {
   });
 
   it("never gives the model tools", async () => {
-    await ask({ ...Q, tools: [{ name: "x" }], system: "override", limit: 9999 });
+    await ask(Q);
     const { body } = requests[0];
     expect(body).not.toHaveProperty("tools");
     expect(body).not.toHaveProperty("mcp_servers");
@@ -120,6 +120,8 @@ describe("/api/ask", () => {
     ["not JSON", "{"],
     ["question isn't a string", { question: ["a"] }],
     ["null body", "null"],
+    ["unsupported filter", { ...Q, censors: ["ir"] }],
+    ["tools in the body", { ...Q, tools: [{ name: "x" }] }],
     ["empty question", { question: "  " }],
     ["question too long", { question: "a".repeat(501) }],
     ["body too large", { question: "probing", pad: "x".repeat(17_000) }],
@@ -152,6 +154,28 @@ describe("/api/ask", () => {
     const out: any = await (await ask({ question: "zzzqqqxxx" }, { ASK_RATELIMIT: kv })).json();
     expect(out.answer).toContain("No findings");
     expect(requests).toHaveLength(0);
+    expect(store.size).toBe(0);
+  });
+
+  it.each(["???", "Как работает блокировка", "防火长城如何检测加密流量", "what is this about"])(
+    "doesn't call the model for a question with no search terms: %s",
+    async (question) => {
+      const res = await ask({ question }, {}, { Accept: "text/event-stream" });
+      const text = await res.text();
+      expect(text).toContain("no English keywords");
+      expect(text).not.toContain("claude-start");
+      expect(requests).toHaveLength(0);
+    },
+  );
+
+  it("doesn't use up a client's slot when the shared counter can't be written", async () => {
+    const { kv, store } = fakeKV();
+    const put = kv.put.bind(kv);
+    kv.put = (async (k: string, v: string) => {
+      if (k.startsWith("ask:d:")) throw new Error("429");
+      return put(k, v);
+    }) as typeof kv.put;
+    expect((await ask(Q, { ASK_RATELIMIT: kv })).status).toBe(503);
     expect(store.size).toBe(0);
   });
 

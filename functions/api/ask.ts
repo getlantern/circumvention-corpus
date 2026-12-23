@@ -3,10 +3,10 @@
 // Request:  POST /api/ask  { "question": "..." }
 // Response: { "question", "answer", "bundle", "elapsed_ms" }, or with
 //           Accept: text/event-stream, the events searching, bundle,
-//           claude-start, then answer or error.
+//           claude-start (if the model is called), then answer or error.
 //
 // Everything runs inside this Pages Function: it retrieves findings from the
-// corpus bundled at build time and makes one Claude API call. The model gets
+// corpus bundled at build time and makes one Claude API request. The model gets
 // no tools, so a question, or text in a paper, that tries to give it
 // instructions can only affect the wording of the answer. Keep it that way:
 // anyone on the internet can call this.
@@ -15,7 +15,7 @@
 // binding are configured, and whenever the limits can't be checked.
 
 import Anthropic from "@anthropic-ai/sdk";
-import { synthesize, type SynthesisBundle } from "../_lib/corpus";
+import { synthesize, tokenize, type SynthesisBundle } from "../_lib/corpus";
 import { takeSlot } from "../_lib/ratelimit";
 
 export interface Env {
@@ -26,7 +26,10 @@ export interface Env {
 }
 
 const MODEL = "claude-opus-5-6";
-const MAX_TOKENS = 8000; // thinking and answer together; bounds the cost of one question
+// Thinking and answer together, for each attempt. A question can take more than
+// one: the API may move a declined request to a fallback model, and the SDK
+// retries once when a request fails.
+const MAX_TOKENS = 8000;
 const TIMEOUT_MS = 120_000;
 const KEEPALIVE_MS = 10_000;
 const MAX_BODY_BYTES = 16 * 1024;
@@ -36,6 +39,9 @@ const PER_CLIENT_HOUR = 6;
 const DEFAULT_PER_DAY = 200;
 
 const NO_MATCH = "No findings in the corpus match this question. Try different wording, or browse /findings/ directly.";
+
+const NO_TERMS =
+  "The corpus is in English, and this question has no English keywords to search for. Try asking in English, for example: How does the GFW block SNI?";
 
 const SYSTEM_PROMPT = `You answer research questions for the circumvention corpus, a public collection of findings extracted from papers on internet censorship and circumvention.
 
@@ -57,6 +63,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     const parsed = JSON.parse(new TextDecoder().decode(await readLimited(request, MAX_BODY_BYTES)));
     if (typeof parsed?.question !== "string") throw new Error("question must be a string");
+    // Say so rather than quietly ignore a filter the caller is relying on.
+    if (Object.keys(parsed).some((k) => k !== "question")) return json({ error: "only the question field is supported" }, 400);
     question = parsed.question.trim();
   } catch {
     return json({ error: "bad request" }, 400);
@@ -67,11 +75,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const start = Date.now();
-  const bundle = synthesize({ question, limit: MAX_FINDINGS });
+  // With no search terms synthesize returns the whole corpus, unranked.
+  const searchable = tokenize(question).length > 0;
+  const bundle: SynthesisBundle = searchable
+    ? synthesize({ question, limit: MAX_FINDINGS })
+    : { question, findings: [], counts: { matched_findings: 0, matched_papers: 0 } };
   const wantsSSE = (request.headers.get("Accept") || "").includes("text/event-stream");
 
   // Only questions that reach the model cost money, so only they are counted.
-  let answer: (signal: AbortSignal) => Promise<string> = async () => NO_MATCH;
+  let answer: (signal: AbortSignal) => Promise<string> = async () => (searchable ? NO_MATCH : NO_TERMS);
   if (bundle.findings.length > 0) {
     const perDay = dailyLimit(env.ASK_DAILY_LIMIT);
     try {
@@ -178,7 +190,7 @@ function streamAnswer(
       const send = (event: string, data: unknown) => write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       send("searching", {});
       send("bundle", bundle);
-      send("claude-start", { n_findings: bundle.findings.length });
+      if (bundle.findings.length > 0) send("claude-start", { n_findings: bundle.findings.length });
       keepalive = setInterval(() => write(": keepalive\n\n"), KEEPALIVE_MS);
       deadline = setTimeout(() => abort.abort(), TIMEOUT_MS);
       // Not awaited: start() must return before the stream delivers anything.
