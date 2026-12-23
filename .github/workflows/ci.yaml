@@ -30,3 +30,13 @@ jobs:
         # -v surfaces the advisory output from TestPapersHaveFindings so
         # the missing-findings backlog is visible in every PR check.
         run: go test -v ./...
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: bundle corpus for the Pages Functions
+        run: go run ./cmd/corpus-bundle/ --corpus .
+      - name: typecheck and test the Pages Functions
+        run: |
+          npm ci
+          npm run typecheck
+          npm test

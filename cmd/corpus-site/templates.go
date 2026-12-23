@@ -780,6 +780,7 @@ const indexBody = `
       <button type="submit" class="btn primary">Ask →</button>
     </div>
     <p class="hero-ask-help muted"><kbd>Tab</kbd> or <kbd>→</kbd> to use the example.</p>
+    <p class="hero-ask-help muted">Your question is sent to Anthropic, the company behind Claude, which may keep a copy. Don't include anything that could identify you or someone else.</p>
   </form>
 
   <aside class="hero-mcp">
@@ -818,6 +819,11 @@ const indexBody = `
     const form = document.querySelector('.hero-ask');
     if (!form) return;
     const input = form.querySelector('#hero-ask-q');
+    // Tell the ask page that the visitor asked for this question, so it can
+    // submit it on arrival. Without this it only fills the question in.
+    form.addEventListener('submit', () => {
+      try { sessionStorage.setItem('ask-submit', input.value.trim()); } catch (e) {}
+    });
     if (!input) return;
     let currentExample = (input.placeholder || '').replace(/^e\.g\. /, '');
     // Tab / right-arrow on an empty field accepts the visible example.
@@ -1372,6 +1378,7 @@ const askBody = `
     <button type="submit" class="btn primary" id="ask-submit">Ask →</button>
     <span class="muted ask-help">Submit also: <kbd>⌘</kbd>+<kbd>Enter</kbd></span>
   </div>
+  <p class="ask-privacy muted">Your question is sent to Anthropic, the company behind Claude, which may keep a copy. Don't include anything that could identify you or someone else.</p>
 </form>
 
 <div id="ask-status" class="ask-status" hidden></div>
@@ -1520,7 +1527,8 @@ const askBody = `
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const question = q.value.trim();
-    if (!question) return;
+    // The keyboard shortcut submits even while the button is disabled.
+    if (!question || submit.disabled) return;
 
     submit.disabled = true;
     result.hidden = true;
@@ -1538,10 +1546,11 @@ const askBody = `
     u.searchParams.set('q', question);
     history.replaceState(null, '', u);
 
-    let gotBundle = false;
     let gotAnswer = false;
+    let gotError = false;
     let claudeStart = 0;
     let claudeCycle = null;
+    let claudeTick = null;
     let bundleFindings = [];
 
     function startClaudePhase() {
@@ -1580,12 +1589,12 @@ const askBody = `
         tickElapsed();
       }, 2500);
       // Update the elapsed counter every second between cycles too.
-      claudeCycle._sec = setInterval(tickElapsed, 1000);
+      claudeTick = setInterval(tickElapsed, 1000);
     }
     function stopClaudePhase() {
       if (claudeCycle) {
         clearInterval(claudeCycle);
-        if (claudeCycle._sec) clearInterval(claudeCycle._sec);
+        clearInterval(claudeTick);
         claudeCycle = null;
       }
     }
@@ -1599,8 +1608,7 @@ const askBody = `
         bundleCount.textContent = findings.length;
         for (const f of findings) appendFinding(f);
         result.hidden = false;
-        gotBundle = true;
-        startClaudePhase();
+        if (findings.length > 0) startClaudePhase();
       }
       else if (name === 'claude-start') {
         // Ensure phase is running even if bundle arrived without findings list.
@@ -1621,7 +1629,8 @@ const askBody = `
       else if (name === 'error') {
         stopClaudePhase();
         status.className = 'ask-status error';
-        status.innerHTML = (data && data.message)
+        gotError = true;
+        status.textContent = (data && data.message)
           ? 'Could not get an answer: ' + data.message
           : 'Could not get an answer.';
       }
@@ -1634,8 +1643,8 @@ const askBody = `
         body: JSON.stringify({ question }),
       });
       if (!r.ok) {
-        const err = await r.text().catch(() => '');
-        throw new Error(r.status + ': ' + (err || r.statusText));
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.error || 'server error ' + r.status);
       }
       const ct = r.headers.get('Content-Type') || '';
       if (ct.indexOf('text/event-stream') < 0) {
@@ -1667,20 +1676,27 @@ const askBody = `
           handleEvent(evName, parsed);
         }
       }
-      if (!gotAnswer && !gotBundle) {
-        throw new Error('stream ended without bundle or answer');
+      if (!gotAnswer && !gotError) {
+        throw new Error('the connection closed before the answer arrived');
       }
     } catch (err) {
+      stopClaudePhase();
       status.hidden = false;
       status.className = 'ask-status error';
-      status.textContent = 'Could not get an answer: ' + err.message + '. The retrieval pipeline may be temporarily offline; you can still browse /findings/ directly.';
+      status.textContent = 'Could not get an answer: ' + err.message + '. You can still browse /findings/ directly.';
     } finally {
       submit.disabled = false;
     }
   });
 
-  // Auto-fire if landed with a ?q= param.
-  if (q.value.trim()) form.requestSubmit();
+  // Submit on arrival only for a question just asked from the home page. A
+  // shared link or a reload fills the box but doesn't spend an answer.
+  let asked = null;
+  try {
+    asked = sessionStorage.getItem('ask-submit');
+    sessionStorage.removeItem('ask-submit');
+  } catch (e) {}
+  if (asked && asked === q.value.trim()) form.requestSubmit();
 })();
 </script>
 `
@@ -2302,7 +2318,7 @@ html[data-ambient="off"] .ambient-layer { display: none; }
 /* ────────────────── HERO-ASK — primary CTA on the home page ──────────────────
  * The home page lede invites visitors to ask the corpus directly. We
  * present a working textfield, not a "Try it" button — the field IS
- * the offer. Submits to /ask/?q=... which auto-fires the LLM call.
+ * the offer. Submits to /ask/?q=..., which then asks the question.
  */
 .hero-ask {
   max-width: 44rem;
@@ -3273,6 +3289,7 @@ svg.plotter { color: var(--ink-2); }
 }
 .ask-bundle summary:hover { color: var(--accent); }
 .ask-bundle .findings-list { margin-top: 0.5rem; }
+.ask-privacy { margin: 0.6rem 0 0; font-size: 0.82rem; }
 .ask-meta { margin-top: 1.5rem; font-size: 0.82rem; }
 
 @media (max-width: 35rem) {
