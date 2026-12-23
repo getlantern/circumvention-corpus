@@ -780,6 +780,7 @@ const indexBody = `
       <button type="submit" class="btn primary">Ask →</button>
     </div>
     <p class="hero-ask-help muted"><kbd>Tab</kbd> or <kbd>→</kbd> to use the example.</p>
+    <p class="hero-ask-help muted">Your question is sent to Anthropic, the company behind Claude, which may keep a copy. Don't include anything that could identify you or someone else.</p>
   </form>
 
   <aside class="hero-mcp">
@@ -1377,6 +1378,7 @@ const askBody = `
     <button type="submit" class="btn primary" id="ask-submit">Ask →</button>
     <span class="muted ask-help">Submit also: <kbd>⌘</kbd>+<kbd>Enter</kbd></span>
   </div>
+  <p class="ask-privacy muted">Your question is sent to Anthropic, the company behind Claude, which may keep a copy. Don't include anything that could identify you or someone else.</p>
 </form>
 
 <div id="ask-status" class="ask-status" hidden></div>
@@ -3287,6 +3289,7 @@ svg.plotter { color: var(--ink-2); }
 }
 .ask-bundle summary:hover { color: var(--accent); }
 .ask-bundle .findings-list { margin-top: 0.5rem; }
+.ask-privacy { margin: 0.6rem 0 0; font-size: 0.82rem; }
 .ask-meta { margin-top: 1.5rem; font-size: 0.82rem; }
 
 @media (max-width: 35rem) {

@@ -139,7 +139,7 @@ It returns 503 until both of these are set on the `circumvention-corpus` Pages p
 1. **`ANTHROPIC_API_KEY`**, as an encrypted secret. Use a key from its own Console workspace with a monthly spend limit, used for nothing else. The limits below are approximate, and one answer can bill more than one attempt when a failed request is retried or the API falls back to another model, so the spend limit is the hard ceiling. The model, Claude Opus 5.6, needs an organization with 30-day data retention.
 2. **`ASK_RATELIMIT`**, a KV namespace binding. Create a namespace named `circumvention-corpus-ask-ratelimit` under Workers & Pages → KV and bind it.
 
-Each client gets 6 answers an hour (IPv6 clients are counted per /64), and the site gives 200 a day in total. Set the `ASK_DAILY_LIMIT` variable to change the daily number; `0` turns answers off. If KV can't be read or written, the request is refused.
+Each client gets 6 answers an hour (IPv6 clients are counted per /64), and the site gives 200 a day in total. Set the `ASK_DAILY_LIMIT` variable to change the daily number; `0`, or anything that isn't a whole number, turns Ask off (503). If KV can't be read or written, the request is refused.
 
 Optionally, add the `enable_request_signal` compatibility flag to the project (it's on by default for compatibility dates from 2026-11-17). It cancels the model call when an API caller disconnects before the answer is ready. The Ask page's streamed requests are cancelled either way.
 

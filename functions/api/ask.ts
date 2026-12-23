@@ -12,7 +12,8 @@
 // anyone on the internet can call this.
 //
 // It answers 503 unless both ANTHROPIC_API_KEY and the ASK_RATELIMIT KV
-// binding are configured, and whenever the limits can't be checked.
+// binding are configured, when ASK_DAILY_LIMIT is 0 or invalid, and whenever
+// the limits can't be checked.
 
 import Anthropic from "@anthropic-ai/sdk";
 import { synthesize, tokenize, type SynthesisBundle } from "../_lib/corpus";
@@ -57,7 +58,8 @@ Write a concise markdown answer in three parts:
 class AskError extends Error {}
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
-  if (!env.ANTHROPIC_API_KEY || !env.ASK_RATELIMIT) return unavailable();
+  const perDay = dailyLimit(env.ASK_DAILY_LIMIT);
+  if (!env.ANTHROPIC_API_KEY || !env.ASK_RATELIMIT || perDay === 0) return unavailable();
 
   // A browser must get CORS permission before sending JSON to another site, and
   // this endpoint never grants it. So other sites can't post questions from
@@ -81,17 +83,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const start = Date.now();
-  // With no search terms synthesize returns the whole corpus, unranked.
   const searchable = tokenize(question).length > 0;
   const bundle: SynthesisBundle = searchable
     ? synthesize({ question, limit: MAX_FINDINGS })
-    : { question, findings: [], counts: { matched_findings: 0, matched_papers: 0 } };
+    : emptyBundle(question);
   const wantsSSE = (request.headers.get("Accept") || "").includes("text/event-stream");
 
   // Only questions that reach the model cost money, so only they are counted.
   let answer: (signal: AbortSignal) => Promise<string> = async () => (searchable ? NO_MATCH : NO_TERMS);
   if (bundle.findings.length > 0) {
-    const perDay = dailyLimit(env.ASK_DAILY_LIMIT);
     try {
       const ip = request.headers.get("cf-connecting-ip") || "unknown";
       const slot = await takeSlot(env.ASK_RATELIMIT, ip, { perClientHour: PER_CLIENT_HOUR, perDay }, start);
@@ -242,9 +242,26 @@ function publicMessage(e: unknown): string {
   return "the answer service failed, please try again later";
 }
 
+// dailyLimit returns 0, which turns Ask off, for a value it can't read. A typo
+// must not bring back the default allowance.
 function dailyLimit(raw: string | undefined): number {
-  const n = Number(raw);
-  return raw && Number.isInteger(n) && n >= 0 ? n : DEFAULT_PER_DAY;
+  if (raw === undefined) return DEFAULT_PER_DAY;
+  const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (Number.isSafeInteger(n)) return n;
+  console.error("ask: ASK_DAILY_LIMIT is not a whole number, so Ask is off");
+  return 0;
+}
+
+// emptyBundle is the result for a question with no search terms. synthesize
+// doesn't filter in that case, so clear what it matched and keep its shape.
+function emptyBundle(question: string): SynthesisBundle {
+  const b = synthesize({ question, limit: 1 });
+  return {
+    ...b,
+    findings: [],
+    grouped: { by_technique: {}, by_censor: {}, by_year: {} },
+    counts: { ...b.counts, matched_findings: 0, matched_papers: 0 },
+  };
 }
 
 function elapsed(start: number): string {

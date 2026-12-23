@@ -123,6 +123,9 @@ describe("/api/ask", () => {
   it.each([
     ["no API key", { ANTHROPIC_API_KEY: undefined }],
     ["no KV binding", { ASK_RATELIMIT: undefined }],
+    ["daily limit is 0", { ASK_DAILY_LIMIT: "0" }],
+    ["daily limit is a word", { ASK_DAILY_LIMIT: "off" }],
+    ["daily limit is empty", { ASK_DAILY_LIMIT: "" }],
     ["KV reads fail", { ASK_RATELIMIT: fakeKV("get").kv }],
     ["KV writes fail", { ASK_RATELIMIT: fakeKV("put").kv }],
   ])("refuses with 503 and no model call: %s", async (_name, env) => {
@@ -166,12 +169,11 @@ describe("/api/ask", () => {
     expect(requests).toHaveLength(7);
   });
 
-  it("limits the whole site by the day, and 0 turns answers off", async () => {
+  it("limits the whole site by the day", async () => {
     const { kv } = fakeKV();
     const env = { ASK_RATELIMIT: kv, ASK_DAILY_LIMIT: "1" };
     expect((await ask(Q, env)).status).toBe(200);
     expect((await ask(Q, env, { "cf-connecting-ip": "203.0.113.8" })).status).toBe(429);
-    expect((await ask(Q, { ASK_DAILY_LIMIT: "0" })).status).toBe(429);
     expect(requests).toHaveLength(1);
   });
 
@@ -193,6 +195,13 @@ describe("/api/ask", () => {
       expect(requests).toHaveLength(0);
     },
   );
+
+  it("returns the same bundle fields with no search terms as with no matches", async () => {
+    const bundle = async (question: string) => ((await (await ask({ question })).json()) as any).bundle;
+    const { question: _a, ...noTerms } = await bundle("???");
+    const { question: _b, ...noMatch } = await bundle("zzzqqqxxx");
+    expect(noTerms).toEqual(noMatch);
+  });
 
   it("doesn't use up a client's slot when the shared counter can't be written", async () => {
     const { kv, store } = fakeKV();
