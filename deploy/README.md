@@ -132,11 +132,11 @@ curl -X POST \
 
 The GitHub Pages deployment has a separate credential. Use an account-owned Cloudflare API token with **Cloudflare Pages: Edit** on the account that owns `circumvention-corpus`. Store it in the repository's Actions secret `CLOUDFLARE_API_TOKEN`; set `CLOUDFLARE_ACCOUNT_ID` to that account. The project name in the workflow selects the deployment target; the token can deploy to other Pages projects in that account. When replacing a broader token, verify a deployment with the replacement before revoking the old token.
 
-The web ask form lives at `corpus.lantern.io/ask/` and POSTs to `/api/ask`, a Cloudflare Pages Function in `functions/api/ask.ts`. The function retrieves the matching findings itself and makes one Claude API request, with no tools. It doesn't use the mini, the tunnel, or `corpus-crawl serve`.
+The web ask form lives at `corpus.lantern.io/ask/` and POSTs to `/api/ask`, a Cloudflare Pages Function in `functions/api/ask.ts`. The function retrieves the matching findings itself and asks Claude for one answer, with no tools. It doesn't use the mini, the tunnel, or `corpus-crawl serve`.
 
 It returns 503 until both of these are set on the `circumvention-corpus` Pages project, for Production only:
 
-1. **`ANTHROPIC_API_KEY`**, as an encrypted secret. Use a key from its own Console workspace with a monthly spend limit, used for nothing else. The limits below are approximate, and one answer can bill more than one attempt when the API falls back to another model, so the spend limit is the hard ceiling. The model, Claude Opus 5.6, needs an organization with 30-day data retention.
+1. **`ANTHROPIC_API_KEY`**, as an encrypted secret. Use a key from its own Console workspace with a monthly spend limit, used for nothing else. The limits below are approximate, and one answer can bill more than one attempt when a failed request is retried or the API falls back to another model, so the spend limit is the hard ceiling. The model, Claude Opus 5.6, needs an organization with 30-day data retention.
 2. **`ASK_RATELIMIT`**, a KV namespace binding. Create a namespace named `circumvention-corpus-ask-ratelimit` under Workers & Pages → KV and bind it.
 
 Each client gets 6 answers an hour (IPv6 clients are counted per /64), and the site gives 200 a day in total. Set the `ASK_DAILY_LIMIT` variable to change the daily number; `0` turns answers off. If KV can't be read or written, the request is refused.
