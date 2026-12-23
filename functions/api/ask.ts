@@ -59,6 +59,12 @@ class AskError extends Error {}
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (!env.ANTHROPIC_API_KEY || !env.ASK_RATELIMIT) return unavailable();
 
+  // A browser must get CORS permission before sending JSON to another site, and
+  // this endpoint never grants it. So other sites can't submit questions from
+  // their visitors' browsers and use up those visitors' limits.
+  const type = (request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/json") return json({ error: "Content-Type must be application/json" }, 415);
+
   let question: string;
   try {
     const parsed = JSON.parse(new TextDecoder().decode(await readLimited(request, MAX_BODY_BYTES)));

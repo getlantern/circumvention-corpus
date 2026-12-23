@@ -124,11 +124,23 @@ describe("/api/ask", () => {
     ["tools in the body", { ...Q, tools: [{ name: "x" }] }],
     ["empty question", { question: "  " }],
     ["question too long", { question: "a".repeat(501) }],
-    ["body too large", { question: "probing", pad: "x".repeat(17_000) }],
+    ["body too large", JSON.stringify(Q) + " ".repeat(17_000)],
   ])("rejects with 400 and no model call: %s", async (_name, body) => {
     expect((await ask(body)).status).toBe(400);
     expect(requests).toHaveLength(0);
   });
+
+  it("accepts the same body when the padding fits", async () => {
+    expect((await ask(JSON.stringify(Q) + " ".repeat(1_000))).status).toBe(200);
+  });
+
+  it.each(["text/plain", "application/x-www-form-urlencoded", "text/plain; x=application/json"])(
+    "rejects a content type other sites can send without permission: %s",
+    async (type) => {
+      expect((await ask(Q, {}, { "Content-Type": type })).status).toBe(415);
+      expect(requests).toHaveLength(0);
+    },
+  );
 
   it("limits each client by the hour", async () => {
     const { kv } = fakeKV();
