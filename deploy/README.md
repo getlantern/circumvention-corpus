@@ -132,21 +132,24 @@ curl -X POST \
 
 The GitHub Pages deployment has a separate credential. Use an account-owned Cloudflare API token with **Cloudflare Pages: Edit** on the account that owns `circumvention-corpus`. Store it in the repository's Actions secret `CLOUDFLARE_API_TOKEN`; set `CLOUDFLARE_ACCOUNT_ID` to that account. The project name in the workflow selects the deployment target; the token can deploy to other Pages projects in that account. When replacing a broader token, verify a deployment with the replacement before revoking the old token.
 
-The web ask form lives at `corpus.lantern.io/ask/` and POSTs to
-`/api/ask` (a Cloudflare Pages Function in `functions/api/ask.ts`).
-That function holds the same Bearer token as a Pages env secret and
-forwards to `crawl.lantern.io/ask`.
+The web ask form lives at `corpus.lantern.io/ask/` and POSTs to `/api/ask`, a Cloudflare Pages Function in `functions/api/ask.ts`. The function retrieves the matching findings itself and makes one Claude API call, with no tools. It doesn't use the mini, the tunnel, or `corpus-crawl serve`.
 
-In the Cloudflare dashboard for the `circumvention-corpus` Pages
-project:
+It returns 503 until both of these are set on the `circumvention-corpus` Pages project, for Production only:
 
-1. Settings → Environment variables → Production → add
-   `CORPUS_CRAWL_TOKEN` = the same token you generated on the mini.
-   (Mark it as encrypted.)
-2. (optional, recommended) Workers & Pages → KV → create a namespace
-   `circumvention-corpus-ask-ratelimit`, then bind it to the Pages
-   project as `ASK_RATELIMIT`. Without this binding, the ask endpoint
-   has no rate limit; with it, each IP gets 6 requests/hour.
+1. **`ANTHROPIC_API_KEY`**, as an encrypted secret. Use a key from its own Console workspace with a monthly spend limit, used for nothing else. The limits below are approximate, so the spend limit is the hard ceiling. The model, Claude Opus 5.6, needs an organization with 30-day data retention.
+2. **`ASK_RATELIMIT`**, a KV namespace binding. Create a namespace named `circumvention-corpus-ask-ratelimit` under Workers & Pages → KV and bind it.
+
+Each client gets 6 answers an hour (IPv6 clients are counted per /64), and the site gives 200 a day in total. Set the `ASK_DAILY_LIMIT` variable to change the daily number; `0` turns answers off. If KV can't be read or written, the request is refused.
+
+Redeploy after changing any of these. Then remove the old `CORPUS_CRAWL_TOKEN` secret and `CRAWL_TUNNEL_URL` variable from the project: nothing in the site reads them now.
+
+To check it:
+
+```bash
+curl -sS -X POST https://corpus.lantern.io/api/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"question": "How does the GFW detect fully encrypted traffic?"}' | jq -r .answer
+```
 
 ## Updating the bot
 

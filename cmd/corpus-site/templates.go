@@ -1538,8 +1538,8 @@ const askBody = `
     u.searchParams.set('q', question);
     history.replaceState(null, '', u);
 
-    let gotBundle = false;
     let gotAnswer = false;
+    let gotError = false;
     let claudeStart = 0;
     let claudeCycle = null;
     let bundleFindings = [];
@@ -1599,7 +1599,6 @@ const askBody = `
         bundleCount.textContent = findings.length;
         for (const f of findings) appendFinding(f);
         result.hidden = false;
-        gotBundle = true;
         startClaudePhase();
       }
       else if (name === 'claude-start') {
@@ -1621,7 +1620,8 @@ const askBody = `
       else if (name === 'error') {
         stopClaudePhase();
         status.className = 'ask-status error';
-        status.innerHTML = (data && data.message)
+        gotError = true;
+        status.textContent = (data && data.message)
           ? 'Could not get an answer: ' + data.message
           : 'Could not get an answer.';
       }
@@ -1634,8 +1634,8 @@ const askBody = `
         body: JSON.stringify({ question }),
       });
       if (!r.ok) {
-        const err = await r.text().catch(() => '');
-        throw new Error(r.status + ': ' + (err || r.statusText));
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.error || 'server error ' + r.status);
       }
       const ct = r.headers.get('Content-Type') || '';
       if (ct.indexOf('text/event-stream') < 0) {
@@ -1667,13 +1667,14 @@ const askBody = `
           handleEvent(evName, parsed);
         }
       }
-      if (!gotAnswer && !gotBundle) {
-        throw new Error('stream ended without bundle or answer');
+      if (!gotAnswer && !gotError) {
+        throw new Error('the connection closed before the answer arrived');
       }
     } catch (err) {
+      stopClaudePhase();
       status.hidden = false;
       status.className = 'ask-status error';
-      status.textContent = 'Could not get an answer: ' + err.message + '. The retrieval pipeline may be temporarily offline; you can still browse /findings/ directly.';
+      status.textContent = 'Could not get an answer: ' + err.message + '. You can still browse /findings/ directly.';
     } finally {
       submit.disabled = false;
     }
