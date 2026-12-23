@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { onRequestPost, type Env } from "../functions/api/ask";
 import { clientKey, takeSlot } from "../functions/_lib/ratelimit";
 
@@ -54,6 +54,14 @@ afterAll(() => {
   server.closeAllConnections();
   server.close();
 });
+// Hold the clock still so a run can't cross into a new rate-limit window.
+// Only Date is faked: the requests need real timers.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 0, 1, 10, 30) });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 beforeEach(() => {
   requests = [];
   mode = "ok";
@@ -75,9 +83,15 @@ function fakeKV(fail?: "get" | "put") {
   return { store, kv: kv as unknown as KVNamespace };
 }
 
-function ask(body: unknown, env: Partial<Env> = {}, headers: Record<string, string> = {}) {
+function ask(
+  body: unknown,
+  env: Partial<Env> = {},
+  headers: Record<string, string> = {},
+  signal?: AbortSignal,
+) {
   const request = new Request("https://corpus.example/api/ask", {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json", "cf-connecting-ip": "203.0.113.7", ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
@@ -219,6 +233,16 @@ describe("/api/ask", () => {
     expect(text).not.toContain("UPSTREAM-DETAIL-7f3a");
   });
 
+  it("aborts the model call when a JSON caller disconnects", async () => {
+    mode = "hang";
+    const caller = new AbortController();
+    const res = ask(Q, {}, {}, caller.signal);
+    while (requests.length === 0) await new Promise((r) => setTimeout(r, 5));
+    caller.abort();
+    await hungUp;
+    expect((await res).status).toBe(502);
+  });
+
   it("aborts the model call when the visitor leaves", async () => {
     mode = "hang";
     const res = await ask(Q, {}, { Accept: "text/event-stream" });
@@ -244,7 +268,9 @@ describe("rate limit keys", () => {
     expect((await takeSlot(kv, "a", limits, t)).ok).toBe(true);
     expect(await takeSlot(kv, "a", limits, t)).toEqual({ ok: false, reason: "client", retryAfterSec: 1800 });
     expect((await takeSlot(kv, "a", limits, t + 3_600_000)).ok).toBe(true);
-    for (const k of store.keys()) store.set(k, "junk");
-    await expect(takeSlot(kv, "a", limits, t)).rejects.toThrow();
+    for (const bad of ["junk", "", " ", "-1", "1.5", "0x1", "1e3"]) {
+      for (const k of store.keys()) store.set(k, bad);
+      await expect(takeSlot(kv, "a", limits, t)).rejects.toThrow();
+    }
   });
 });

@@ -46,9 +46,9 @@ export async function takeSlot(
 async function readCount(kv: KVNamespace, key: string): Promise<number> {
   const raw = await kv.get(key);
   if (raw === null) return 0;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0) throw new Error("corrupt rate-limit counter");
-  return n;
+  // Accept only what takeSlot writes. Number("") is 0, which would reopen the limit.
+  if (!/^[1-9]\d{0,8}$/.test(raw)) throw new Error("corrupt rate-limit counter");
+  return Number(raw);
 }
 
 // clientKey groups IPv6 clients by /64, since one host usually has a whole

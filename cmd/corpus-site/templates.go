@@ -818,6 +818,11 @@ const indexBody = `
     const form = document.querySelector('.hero-ask');
     if (!form) return;
     const input = form.querySelector('#hero-ask-q');
+    // Tell the ask page that the visitor asked for this question, so it can
+    // submit it on arrival. Without this it only fills the question in.
+    form.addEventListener('submit', () => {
+      try { sessionStorage.setItem('ask-submit', input.value.trim()); } catch (e) {}
+    });
     if (!input) return;
     let currentExample = (input.placeholder || '').replace(/^e\.g\. /, '');
     // Tab / right-arrow on an empty field accepts the visible example.
@@ -1682,8 +1687,14 @@ const askBody = `
     }
   });
 
-  // Auto-fire if landed with a ?q= param.
-  if (q.value.trim()) form.requestSubmit();
+  // Submit on arrival only for a question just asked from the home page. A
+  // shared link or a reload fills the box but doesn't spend an answer.
+  let asked = null;
+  try {
+    asked = sessionStorage.getItem('ask-submit');
+    sessionStorage.removeItem('ask-submit');
+  } catch (e) {}
+  if (asked && asked === q.value.trim()) form.requestSubmit();
 })();
 </script>
 `
@@ -2305,7 +2316,7 @@ html[data-ambient="off"] .ambient-layer { display: none; }
 /* ────────────────── HERO-ASK — primary CTA on the home page ──────────────────
  * The home page lede invites visitors to ask the corpus directly. We
  * present a working textfield, not a "Try it" button — the field IS
- * the offer. Submits to /ask/?q=... which auto-fires the LLM call.
+ * the offer. Submits to /ask/?q=..., which then asks the question.
  */
 .hero-ask {
   max-width: 44rem;

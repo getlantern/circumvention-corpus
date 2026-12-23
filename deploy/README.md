@@ -141,15 +141,19 @@ It returns 503 until both of these are set on the `circumvention-corpus` Pages p
 
 Each client gets 6 answers an hour (IPv6 clients are counted per /64), and the site gives 200 a day in total. Set the `ASK_DAILY_LIMIT` variable to change the daily number; `0` turns answers off. If KV can't be read or written, the request is refused.
 
+Optionally, add the `enable_request_signal` compatibility flag to the project (it's on by default for compatibility dates from 2026-11-17). It cancels the model call when an API caller disconnects before the answer is ready. The Ask page's streamed requests are cancelled either way.
+
 Redeploy after changing any of these. Then remove the old `CORPUS_CRAWL_TOKEN` secret and `CRAWL_TUNNEL_URL` variable from the project: nothing in the site reads them now.
 
 To check it:
 
 ```bash
-curl -sS -X POST https://corpus.lantern.io/api/ask \
+curl -sS --fail-with-body -X POST https://corpus.lantern.io/api/ask \
   -H 'Content-Type: application/json' \
-  -d '{"question": "How does the GFW detect fully encrypted traffic?"}' | jq -r .answer
+  -d '{"question": "How does the GFW detect fully encrypted traffic?"}' | jq -er 'if (.bundle.findings | length) > 0 and (.answer // "") != "" then .answer else error(.error // "no findings or no answer") end'
 ```
+
+It prints an answer, or fails with the reason.
 
 ## Updating the bot
 

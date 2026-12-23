@@ -60,7 +60,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (!env.ANTHROPIC_API_KEY || !env.ASK_RATELIMIT) return unavailable();
 
   // A browser must get CORS permission before sending JSON to another site, and
-  // this endpoint never grants it. So other sites can't submit questions from
+  // this endpoint never grants it. So other sites can't post questions from
   // their visitors' browsers and use up those visitors' limits.
   const type = (request.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
   if (type !== "application/json") return json({ error: "Content-Type must be application/json" }, 415);
@@ -117,7 +117,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   if (wantsSSE) return streamAnswer(question, bundle, answer, start);
   try {
-    const text = await answer(AbortSignal.timeout(TIMEOUT_MS));
+    // request.signal fires when the caller disconnects, if the Pages project
+    // has it enabled (see deploy/README.md).
+    const text = await answer(AbortSignal.any([request.signal, AbortSignal.timeout(TIMEOUT_MS)]));
     return json({ question, answer: text, bundle, elapsed_ms: elapsed(start) });
   } catch (e) {
     return json({ error: publicMessage(e) }, 502);
